@@ -6,6 +6,13 @@ export const CORE = 'urn:ietf:params:jmap:core'
 export const MAIL = 'urn:ietf:params:jmap:mail'
 export const SUBMISSION = 'urn:ietf:params:jmap:submission'
 export const QUOTA = 'urn:ietf:params:jmap:quota'
+export const SIEVE = 'urn:ietf:params:jmap:sieve'
+export const VACATION = 'urn:ietf:params:jmap:vacationresponse'
+export const CONTACTS = 'urn:ietf:params:jmap:contacts'
+export const CALENDARS = 'urn:ietf:params:jmap:calendars'
+export const FILENODE = 'urn:ietf:params:jmap:filenode'
+export const METADATA = 'urn:ietf:params:jmap:metadata'
+export const BLOB = 'urn:ietf:params:jmap:blob'
 export const STALWART = 'urn:stalwart:jmap'
 
 const TIMEOUT = 30_000

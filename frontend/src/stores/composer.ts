@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { jmap } from '../jmap/client'
-import { saveDraft, sendEmail, type OutgoingAttachment, type OutgoingEmail } from '../jmap/submit'
-import type { Email, EmailAddress } from '../jmap/types'
+import { cancelSubmission, saveDraft, sendEmail, type OutgoingAttachment, type OutgoingEmail } from '../jmap/submit'
+import type { Email, EmailAddress, FileNodeRecord, Identity } from '../jmap/types'
 import { formatAddress, formatQuoteTime } from '../utils/format'
 import { describeError } from '../utils/i18n'
 import { useAuthStore } from './auth'
@@ -32,6 +32,7 @@ export const useComposerStore = defineStore('composer', () => {
   const expanded = ref(false)
   const mode = ref<ComposeMode>('new')
   const from = ref<EmailAddress | null>(null)
+  const selectedIdentityId = ref<string>('')
   const to = ref<EmailAddress[]>([])
   const cc = ref<EmailAddress[]>([])
   const bcc = ref<EmailAddress[]>([])
@@ -42,6 +43,8 @@ export const useComposerStore = defineStore('composer', () => {
   const uploading = ref(false)
   const sending = ref(false)
   const draftId = ref<string | undefined>(undefined)
+  const scheduledAt = ref<string>('')
+  const lastSubmission = ref<{ submissionId: string; emailId: string } | null>(null)
   const autoSaveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const lastSavedAt = ref<number>(0)
   const inReplyTo = ref<string[] | undefined>(undefined)
@@ -100,6 +103,7 @@ export const useComposerStore = defineStore('composer', () => {
     text.value = ''
     attachments.value = []
     draftId.value = undefined
+    scheduledAt.value = ''
     inReplyTo.value = undefined
     references.value = undefined
     autoSaveState.value = 'idle'
@@ -109,6 +113,24 @@ export const useComposerStore = defineStore('composer', () => {
       saveTimer = null
     }
   }
+
+  function applyIdentity(identity: Identity | null): void {
+    if (!identity) {
+      from.value = null
+      selectedIdentityId.value = ''
+      return
+    }
+    selectedIdentityId.value = identity.id
+    from.value = { name: identity.name, email: identity.email }
+  }
+
+  const activeIdentity = computed<Identity | null>(() => {
+    if (selectedIdentityId.value) {
+      const found = auth.identities.find((it) => it.id === selectedIdentityId.value)
+      if (found) return found
+    }
+    return auth.primaryIdentity
+  })
 
   /** 界面显示 + 压入返回键守卫（重复打开同一窗口不会重复压栈） */
   function showComposer(): void {
@@ -120,8 +142,52 @@ export const useComposerStore = defineStore('composer', () => {
 
   function openNew(): void {
     resetState()
-    from.value = auth.primaryIdentity ? { name: auth.primaryIdentity.name, email: auth.primaryIdentity.email } : null
+    applyIdentity(auth.primaryIdentity)
+    if (auth.primaryIdentity?.textSignature) {
+      text.value = `\n\n${auth.primaryIdentity.textSignature}`
+    }
     showComposer()
+  }
+
+  function openDraft(email: Email): void {
+    resetState()
+    mode.value = 'new'
+    draftId.value = email.id
+    to.value = [...(email.to ?? [])]
+    cc.value = [...(email.cc ?? [])]
+    bcc.value = [...(email.bcc ?? [])]
+    showCc.value = cc.value.length > 0 || bcc.value.length > 0
+    subject.value = email.subject === '(无主题)' ? '' : (email.subject ?? '')
+    const bodyText =
+      email.bodyValues?.text?.value ??
+      (email.bodyValues ? Object.values(email.bodyValues)[0]?.value ?? '' : (email.preview ?? ''))
+    text.value = bodyText
+    attachments.value = (email.attachments ?? []).map((item) => ({
+      blobId: item.blobId,
+      type: item.type,
+      name: item.name || 'attachment',
+      size: item.size,
+    }))
+    inReplyTo.value = email.inReplyTo ?? undefined
+    references.value = email.references ?? undefined
+    applyIdentity(auth.primaryIdentity)
+    autoSaveState.value = 'saved'
+    showComposer()
+  }
+
+  function addDriveAttachment(node: FileNodeRecord): void {
+    if (!node.blobId) return
+    if (attachments.value.some((a) => a.blobId === node.blobId)) return
+    attachments.value = [
+      ...attachments.value,
+      {
+        blobId: node.blobId,
+        type: node.mediaType || 'application/octet-stream',
+        name: node.name,
+        size: node.size,
+      },
+    ]
+    scheduleAutoSave()
   }
 
   function openReply(email: Email, all = false): void {
@@ -276,8 +342,9 @@ export const useComposerStore = defineStore('composer', () => {
     scheduleAutoSave()
   }
 
-  async function send(): Promise<boolean> {
-    if (!auth.accountId || !auth.primaryIdentity) {
+  async function send(options: { sendAt?: string; holdForSeconds?: number } = {}): Promise<boolean> {
+    const identity = activeIdentity.value
+    if (!auth.accountId || !identity) {
       toast.error('缺少发信身份，请先在设置中检查账号')
       return false
     }
@@ -294,15 +361,23 @@ export const useComposerStore = defineStore('composer', () => {
       saveTimer = null
     }
 
+    const sendAtIso = options.sendAt || (scheduledAt.value ? new Date(scheduledAt.value).toISOString() : undefined)
+
     try {
-      await sendEmail(auth.accountId, {
-        identity: auth.primaryIdentity,
+      const res = await sendEmail(auth.accountId, {
+        identity,
         draftsMailboxId: drafts.id,
         sentMailboxId: sent.id,
         input: buildPayload(),
         existingDraftId: draftId.value,
+        sendAt: sendAtIso,
+        holdForSeconds: options.holdForSeconds,
       })
-      toast.success('邮件已发送')
+      lastSubmission.value = res
+      toast.success(
+        sendAtIso ? '已加入定时发送队列' : '邮件已发送',
+        sendAtIso ? `预计投递：${new Date(sendAtIso).toLocaleString('zh-CN')}` : undefined,
+      )
       hideComposer()
       await Promise.all([auth.refreshMailboxes(), mail.loadFirstPage()])
       return true
@@ -315,12 +390,28 @@ export const useComposerStore = defineStore('composer', () => {
     }
   }
 
+  async function cancelLastSend(): Promise<boolean> {
+    if (!auth.accountId || !lastSubmission.value) return false
+    try {
+      await cancelSubmission(auth.accountId, lastSubmission.value.submissionId)
+      lastSubmission.value = null
+      toast.success('已撤销发送')
+      await Promise.all([auth.refreshMailboxes(), mail.loadFirstPage()])
+      return true
+    } catch (err) {
+      toast.error('撤销失败', describeError(err, '邮件可能已投递'))
+      return false
+    }
+  }
+
   return {
     visible,
     expanded,
     mode,
     title,
     from,
+    selectedIdentityId,
+    activeIdentity,
     to,
     cc,
     bcc,
@@ -331,11 +422,15 @@ export const useComposerStore = defineStore('composer', () => {
     uploading,
     sending,
     draftId,
+    scheduledAt,
+    lastSubmission,
     autoSaveState,
     lastSavedAt,
     canSend,
     hasContent,
+    applyIdentity,
     openNew,
+    openDraft,
     openReply,
     openForward,
     close,
@@ -343,7 +438,9 @@ export const useComposerStore = defineStore('composer', () => {
     scheduleAutoSave,
     persistDraft,
     uploadFiles,
+    addDriveAttachment,
     removeAttachment,
     send,
+    cancelLastSend,
   }
 })

@@ -15,6 +15,7 @@ import { useIslandPanel } from '../composables/useIslandPanel'
 import { useMailExpand } from '../composables/useMailExpand'
 import { useMailActions } from '../composables/useMailActions'
 import { useTopBarAutoHide } from '../composables/useTopBarAutoHide'
+import { usePushEvents } from '../composables/usePushEvents'
 import type { Mailbox } from '../jmap/types'
 
 const auth = useAuthStore()
@@ -33,6 +34,7 @@ const { expandedId, reading, open: expandMail, close: collapseMail, collapse } =
 const { markUnread, archive: archiveSelected, remove: removeSelected } = useMailActions()
 /** 顶栏与底部胶囊共用同一个收起状态 */
 const { hidden: topBarHidden } = useTopBarAutoHide()
+const { start: startPush } = usePushEvents()
 
 /**
  * 设置/管理后台盖在邮件页之上时，邮件页的快捷键全部让位：
@@ -68,6 +70,7 @@ onMounted(async () => {
     await auth.refreshMailboxes()
   }
   await syncFromRoute()
+  startPush()
   if (!route.params.mailbox) {
     const inbox = auth.mailboxes.find((item) => item.role === 'inbox')
     // 带上查询串：从 ?panel=… 进来时补全文件夹不能把面板丢掉

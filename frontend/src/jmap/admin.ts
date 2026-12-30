@@ -1,6 +1,14 @@
 import { CORE, STALWART, jmap } from './client'
 import { fieldLabel, translateFailure } from '../utils/i18n'
-import type { AccountRecord, DomainRecord, Id } from './types'
+import type {
+  AccountRecord,
+  CertificateRecord,
+  DomainRecord,
+  Id,
+  PasswordCredential,
+  SystemSettingsRecord,
+  TracerRecord,
+} from './types'
 
 const USING = [CORE, STALWART]
 
@@ -134,4 +142,57 @@ export async function getDiskUsage(): Promise<{ used: number; quota: number } | 
     used: self.usedDiskQuota ?? 0,
     quota: self.quotas?.maxDiskQuota ?? 0,
   }
+}
+
+/* ---------------- AppPassword / API Key 管理 ---------------- */
+
+export async function addAccountCredential(
+  account: AccountRecord,
+  type: 'AppPassword' | 'ApiKey',
+  secret: string,
+  description: string,
+): Promise<void> {
+  const existing = account.credentials ?? {}
+  const maxKey = Object.keys(existing).reduce((max, k) => {
+    const n = Number(k)
+    return Number.isFinite(n) ? Math.max(max, n) : max
+  }, 0)
+  const next: Record<string, PasswordCredential> = {
+    ...existing,
+    [String(maxKey + 1)]: { '@type': type, secret, description: description.trim() || null },
+  }
+  await jmap.callOne('x:Account/set', { update: { [account.id]: { credentials: next } } }, USING)
+}
+
+export async function removeAccountCredential(
+  account: AccountRecord,
+  key: string,
+): Promise<void> {
+  const next: Record<string, PasswordCredential> = { ...(account.credentials ?? {}) }
+  delete next[key]
+  await jmap.callOne('x:Account/set', { update: { [account.id]: { credentials: next } } }, USING)
+}
+
+/* ---------------- 系统状态 / 证书 / 日志 ---------------- */
+
+export async function listCertificates(): Promise<CertificateRecord[]> {
+  const res = await jmap.callOne<{ list: CertificateRecord[] }>('x:Certificate/get', { ids: null }, USING)
+  return res.list ?? []
+}
+
+export async function listTracers(): Promise<TracerRecord[]> {
+  const res = await jmap.callOne<{ list: TracerRecord[] }>('x:Tracer/get', { ids: null }, USING)
+  return res.list ?? []
+}
+
+export async function updateTracerLevel(
+  id: Id,
+  level: NonNullable<TracerRecord['level']>,
+): Promise<void> {
+  await jmap.callOne('x:Tracer/set', { update: { [id]: { level } } }, USING)
+}
+
+export async function getSystemSettings(): Promise<SystemSettingsRecord | null> {
+  const res = await jmap.callOne<{ list: SystemSettingsRecord[] }>('x:SystemSettings/get', { ids: null }, USING)
+  return res.list?.[0] ?? null
 }

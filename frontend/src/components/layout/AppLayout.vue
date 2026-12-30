@@ -31,11 +31,19 @@ const hasSidebar = computed(() => Boolean(route.meta.sidebar))
  */
 const SettingsPanel = defineAsyncComponent(() => import('../panel/SettingsPanel.vue'))
 const AdminPanel = defineAsyncComponent(() => import('../panel/AdminPanel.vue'))
+const RulesPanel = defineAsyncComponent(() => import('../panel/RulesPanel.vue'))
+const ContactsPanel = defineAsyncComponent(() => import('../panel/ContactsPanel.vue'))
+const CalendarPanel = defineAsyncComponent(() => import('../panel/CalendarPanel.vue'))
+const DrivePanel = defineAsyncComponent(() => import('../panel/DrivePanel.vue'))
 
 /** 当前要盖在岛内的面板（非管理员看不到管理后台） */
 const panelComponent = computed(() => {
   if (panel.value === 'settings') return SettingsPanel
   if (panel.value === 'admin') return auth.admin ? AdminPanel : null
+  if (panel.value === 'rules') return RulesPanel
+  if (panel.value === 'contacts') return ContactsPanel
+  if (panel.value === 'calendar') return CalendarPanel
+  if (panel.value === 'drive') return DrivePanel
   return null
 })
 

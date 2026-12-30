@@ -7,6 +7,8 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Bell,
+  PenLine,
   Monitor,
   Moon,
   Sun,
@@ -27,6 +29,8 @@ import { useToast } from '../../composables/useToast'
 import { useIslandPanel } from '../../composables/useIslandPanel'
 import { whenBackLayersSettled } from '../../composables/useMobileBack'
 import { getAccountById, listDomains, setAccountPassword } from '../../jmap/admin'
+import { saveIdentity } from '../../jmap/submit'
+import { readDesktopNotifyEnabled, writeDesktopNotifyEnabled } from '../../composables/usePushEvents'
 import { formatBytes } from '../../utils/format'
 import { describeError } from '../../utils/i18n'
 import { readAllowedImageSenders } from '../../utils/storage'
@@ -48,6 +52,43 @@ const password = ref('')
 const confirmPassword = ref('')
 const savingPassword = ref(false)
 const allowedSenders = ref<string[]>(readAllowedImageSenders())
+const desktopNotify = ref(readDesktopNotifyEnabled())
+const identityName = ref(auth.primaryIdentity?.name ?? '')
+const identitySignature = ref(auth.primaryIdentity?.textSignature ?? '')
+const savingIdentity = ref(false)
+
+async function toggleDesktopNotify(enabled: boolean): Promise<void> {
+  if (enabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    const perm = await Notification.requestPermission().catch(() => 'denied')
+    if (perm !== 'granted') {
+      desktopNotify.value = false
+      toast.warn('未授予通知权限')
+      return
+    }
+  }
+  desktopNotify.value = enabled
+  writeDesktopNotifyEnabled(enabled)
+  toast.success(enabled ? '已开启新邮件桌面通知' : '已关闭桌面通知')
+}
+
+async function savePrimaryIdentity(): Promise<void> {
+  if (!auth.accountId || !auth.primaryIdentity) return
+  savingIdentity.value = true
+  try {
+    await saveIdentity(auth.accountId, {
+      id: auth.primaryIdentity.id,
+      name: identityName.value.trim(),
+      email: auth.primaryIdentity.email,
+      textSignature: identitySignature.value,
+    })
+    await auth.refreshIdentities()
+    toast.success('发信身份与签名已保存')
+  } catch (err) {
+    toast.error('保存失败', describeError(err))
+  } finally {
+    savingIdentity.value = false
+  }
+}
 const loadError = ref('')
 
 const quotaBytes = computed(() => account.value?.quotas?.maxDiskQuota ?? 0)
@@ -285,6 +326,54 @@ async function logout(): Promise<void> {
                 label="紧凑列表"
                 description="减少每封邮件的高度，一屏看更多。"
                 @update:model-value="toggleDensity"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 发信身份与签名 -->
+      <section class="mb-2.5 rounded-[14px] bg-surface p-4 shadow-[0_1px_2px_rgb(15_21_32/0.05)] sm:mb-3 lg:mb-4 lg:border lg:border-line lg:bg-surface-2/40 lg:p-5 lg:shadow-none">
+        <div class="flex items-start gap-3">
+          <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-2 text-ink-2">
+            <PenLine class="h-5 w-5" />
+          </span>
+          <div class="min-w-0 flex-1 space-y-3">
+            <div>
+              <h3 class="text-[13.5px] font-semibold text-ink">发信身份与签名</h3>
+              <p class="mt-0.5 text-[12.5px] text-ink-3">写新邮件时自动附带签名，支持多身份切换。</p>
+            </div>
+            <AppInput v-model="identityName" label="发件人显示名" placeholder="例如：张三" class="sm:max-w-[360px]" />
+            <div class="sm:max-w-[460px]">
+              <label class="mb-1 block text-[12px] text-ink-3">默认签名</label>
+              <textarea
+                v-model="identitySignature"
+                rows="3"
+                placeholder="--&#10;发自 Khavit 邮局"
+                class="w-full rounded-lg border border-line bg-surface p-2.5 text-[12.5px] text-ink outline-none focus:border-brand"
+              />
+            </div>
+            <AppButton size="sm" variant="primary" :loading="savingIdentity" @click="savePrimaryIdentity">
+              保存签名
+            </AppButton>
+          </div>
+        </div>
+      </section>
+
+      <!-- 新邮件通知 -->
+      <section class="mb-2.5 rounded-[14px] bg-surface p-4 shadow-[0_1px_2px_rgb(15_21_32/0.05)] sm:mb-3 lg:mb-4 lg:border lg:border-line lg:bg-surface-2/40 lg:p-5 lg:shadow-none">
+        <div class="flex items-start gap-3">
+          <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-2 text-ink-2">
+            <Bell class="h-5 w-5" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <h3 class="text-[13.5px] font-semibold text-ink">实时推送与通知</h3>
+            <div class="mt-2">
+              <AppSwitch
+                :model-value="desktopNotify"
+                label="新邮件桌面通知"
+                description="通过邮局 EventSource 实时监听收件箱变更并弹出通知。"
+                @update:model-value="toggleDesktopNotify"
               />
             </div>
           </div>

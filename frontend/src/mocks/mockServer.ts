@@ -25,6 +25,11 @@ import { ACCOUNT_ID, createSeed, type MockState } from './mockSeed'
 const CORE = 'urn:ietf:params:jmap:core'
 const MAIL = 'urn:ietf:params:jmap:mail'
 const SUBMISSION = 'urn:ietf:params:jmap:submission'
+const SIEVE = 'urn:ietf:params:jmap:sieve'
+const VACATION = 'urn:ietf:params:jmap:vacationresponse'
+const CONTACTS = 'urn:ietf:params:jmap:contacts'
+const CALENDARS = 'urn:ietf:params:jmap:calendars'
+const FILENODE = 'urn:ietf:params:jmap:filenode'
 const STALWART = 'urn:stalwart:jmap'
 
 const STORAGE_KEY = 'postal.mock.state.v1'
@@ -89,7 +94,23 @@ function load(username?: string): MockState {
     try {
       const parsed = JSON.parse(raw) as MockState
       if (parsed?.version === 1 && Array.isArray(parsed.emails)) {
-        cache = parsed
+        // 兼容旧版 localStorage 缓存，补齐新能力字段
+        const fresh = createSeed(username || parsed.currentUser || 'demo@khavit.dev')
+        cache = {
+          ...fresh,
+          ...parsed,
+          identities: parsed.identities ?? fresh.identities,
+          sieveScripts: parsed.sieveScripts ?? fresh.sieveScripts,
+          vacation: parsed.vacation ?? fresh.vacation,
+          addressBooks: parsed.addressBooks ?? fresh.addressBooks,
+          contacts: parsed.contacts ?? fresh.contacts,
+          calendars: parsed.calendars ?? fresh.calendars,
+          calendarEvents: parsed.calendarEvents ?? fresh.calendarEvents,
+          fileNodes: parsed.fileNodes ?? fresh.fileNodes,
+          certificates: parsed.certificates ?? fresh.certificates,
+          tracers: parsed.tracers ?? fresh.tracers,
+          systemSettings: parsed.systemSettings ?? fresh.systemSettings,
+        }
         if (username) syncUser(cache, username)
         return cache
       }
@@ -287,6 +308,71 @@ function dispatch(state: MockState, name: string, args: Record<string, any>, use
     case 'Mailbox/get':
       return { accountId: ACCOUNT_ID, state: 'mock-mailbox', list: mailboxWithCounts(state), notFound: [] }
 
+    case 'Mailbox/set': {
+      const created: Record<string, unknown> = {}
+      const notCreated: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const notUpdated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const mbName = String(payload.name ?? '').trim()
+        if (!mbName) {
+          notCreated[key] = { type: 'invalidProperties', properties: ['name'], description: '文件夹名称不能为空' }
+          return
+        }
+        const id = nextId(state, 'mb')
+        state.mailboxes.push({
+          id,
+          name: mbName,
+          parentId: payload.parentId ?? null,
+          role: null,
+          sortOrder: state.mailboxes.length + 1,
+          isSubscribed: payload.isSubscribed ?? true,
+          totalEmails: 0,
+          unreadEmails: 0,
+          totalThreads: 0,
+          unreadThreads: 0,
+          myRights: {
+            mayReadItems: true,
+            mayAddItems: true,
+            mayRemoveItems: true,
+            maySetSeen: true,
+            maySetKeywords: true,
+            mayCreateChild: true,
+            mayRename: true,
+            maySubmit: true,
+            mayDelete: true,
+          },
+        })
+        created[key] = { id }
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const box = state.mailboxes.find((item) => item.id === id)
+        if (!box) {
+          notUpdated[id] = { type: 'notFound' }
+          return
+        }
+        if (typeof patch.name === 'string') box.name = patch.name.trim()
+        if ('isSubscribed' in patch) box.isSubscribed = Boolean(patch.isSubscribed)
+        updated[id] = null
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        const idx = state.mailboxes.findIndex((item) => item.id === id)
+        if (idx >= 0) {
+          state.mailboxes.splice(idx, 1)
+          state.emails.forEach((email) => {
+            if (email.mailboxIds?.[id]) delete email.mailboxIds[id]
+          })
+          destroyed.push(id)
+        }
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated, updated, notUpdated, destroyed, notDestroyed: {} }
+    }
+
     case 'Email/query': {
       const { ids, total } = queryEmails(state, args)
       return {
@@ -372,22 +458,49 @@ function dispatch(state: MockState, name: string, args: Record<string, any>, use
       return {
         accountId: ACCOUNT_ID,
         state: 'mock-identity',
-        list: [
-          {
-            id: 'id-1',
-            name: username.split('@')[0] || '我',
-            email: username,
-            textSignature: '',
-            htmlSignature: '',
-            mayDelete: false,
-          },
-        ],
+        list: state.identities,
         notFound: [],
       }
+
+    case 'Identity/set': {
+      const created: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const id = nextId(state, 'id')
+        state.identities.push({
+          id,
+          name: String(payload.name ?? ''),
+          email: String(payload.email ?? ''),
+          replyTo: payload.replyTo ?? null,
+          textSignature: String(payload.textSignature ?? ''),
+          htmlSignature: String(payload.htmlSignature ?? ''),
+          mayDelete: true,
+        })
+        created[key] = { id }
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const item = state.identities.find((it) => it.id === id)
+        if (item) {
+          Object.assign(item, patch)
+          updated[id] = null
+        }
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        state.identities = state.identities.filter((it) => it.id !== id)
+        destroyed.push(id)
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated: {}, updated, notUpdated: {}, destroyed, notDestroyed: {} }
+    }
 
     case 'EmailSubmission/set': {
       const created: Record<string, unknown> = {}
       const notCreated: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
 
       Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
         const email = state.emails.find((item) => item.id === payload.emailId)
@@ -407,7 +520,11 @@ function dispatch(state: MockState, name: string, args: Record<string, any>, use
         email.receivedAt = email.sentAt
       })
 
-      return { accountId: ACCOUNT_ID, created, notCreated }
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id]) => {
+        updated[id] = null
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated, updated, notUpdated: {} }
     }
 
     case 'x:Domain/get':
@@ -528,6 +645,206 @@ function dispatch(state: MockState, name: string, args: Record<string, any>, use
       return { state: 'mock-account', created, notCreated, updated: {}, notUpdated, destroyed: [] }
     }
 
+    case 'SieveScript/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-sieve', list: state.sieveScripts, notFound: [] }
+
+    case 'SieveScript/validate':
+      return { accountId: ACCOUNT_ID, error: null }
+
+    case 'SieveScript/set': {
+      const created: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+      let activeId: string | null | undefined = args.onSuccessActivateScript
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const id = nextId(state, 'sieve')
+        state.sieveScripts.push({
+          id,
+          name: payload.name ?? null,
+          blobId: payload.blobId,
+          isActive: false,
+        })
+        created[key] = { id }
+        if (activeId === `#${key}`) activeId = id
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const s = state.sieveScripts.find((item) => item.id === id)
+        if (s) {
+          Object.assign(s, patch)
+          updated[id] = null
+        }
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        state.sieveScripts = state.sieveScripts.filter((item) => item.id !== id)
+        destroyed.push(id)
+      })
+
+      if (activeId !== undefined) {
+        state.sieveScripts.forEach((item) => {
+          item.isActive = activeId !== null && item.id === activeId
+        })
+      }
+
+      return { accountId: ACCOUNT_ID, created, notCreated: {}, updated, notUpdated: {}, destroyed, notDestroyed: {} }
+    }
+
+    case 'VacationResponse/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-vacation', list: [state.vacation], notFound: [] }
+
+    case 'VacationResponse/set': {
+      const patch = (args.update?.singleton ?? {}) as Record<string, any>
+      state.vacation = { ...state.vacation, ...patch, id: 'singleton' }
+      return { accountId: ACCOUNT_ID, updated: { singleton: null }, notUpdated: {} }
+    }
+
+    case 'AddressBook/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-ab', list: state.addressBooks, notFound: [] }
+
+    case 'ContactCard/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-contacts', list: state.contacts, notFound: [] }
+
+    case 'ContactCard/set': {
+      const created: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const id = nextId(state, 'ct')
+        state.contacts.push({
+          id,
+          addressBookIds: payload.addressBookIds ?? { 'ab-1': true },
+          fullName: String(payload.fullName ?? ''),
+          emails: Array.isArray(payload.emails) ? payload.emails : [],
+          phones: Array.isArray(payload.phones) ? payload.phones : [],
+          organization: payload.organization ?? null,
+          title: payload.title ?? null,
+          note: payload.note ?? null,
+          updatedAt: new Date().toISOString(),
+        })
+        created[key] = { id }
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const c = state.contacts.find((item) => item.id === id)
+        if (c) {
+          Object.assign(c, patch, { updatedAt: new Date().toISOString() })
+          updated[id] = null
+        }
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        state.contacts = state.contacts.filter((item) => item.id !== id)
+        destroyed.push(id)
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated: {}, updated, notUpdated: {}, destroyed, notDestroyed: {} }
+    }
+
+    case 'Calendar/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-cal', list: state.calendars, notFound: [] }
+
+    case 'CalendarEvent/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-ev', list: state.calendarEvents, notFound: [] }
+
+    case 'CalendarEvent/set': {
+      const created: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const id = nextId(state, 'ev')
+        state.calendarEvents.push({
+          id,
+          calendarIds: payload.calendarIds ?? { 'cal-1': true },
+          title: String(payload.title ?? '未命名日程'),
+          description: payload.description ?? null,
+          location: payload.location ?? null,
+          start: payload.start ?? new Date().toISOString(),
+          end: payload.end ?? null,
+          organizer: payload.organizer ?? null,
+          participants: payload.participants ?? [],
+          myStatus: payload.myStatus ?? 'accepted',
+        })
+        created[key] = { id }
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const ev = state.calendarEvents.find((item) => item.id === id)
+        if (ev) {
+          Object.assign(ev, patch)
+          updated[id] = null
+        }
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        state.calendarEvents = state.calendarEvents.filter((item) => item.id !== id)
+        destroyed.push(id)
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated: {}, updated, notUpdated: {}, destroyed, notDestroyed: {} }
+    }
+
+    case 'FileNode/get':
+      return { accountId: ACCOUNT_ID, state: 'mock-fn', list: state.fileNodes, notFound: [] }
+
+    case 'FileNode/set': {
+      const created: Record<string, unknown> = {}
+      const updated: Record<string, unknown> = {}
+      const destroyed: Id[] = []
+
+      Object.entries((args.create ?? {}) as Record<string, Record<string, any>>).forEach(([key, payload]) => {
+        const id = nextId(state, 'fn')
+        const now = new Date().toISOString()
+        state.fileNodes.push({
+          id,
+          parentId: payload.parentId ?? null,
+          name: String(payload.name ?? '未命名'),
+          nodeType: payload.nodeType ?? 'File',
+          mediaType: payload.mediaType ?? null,
+          size: Number(payload.size ?? 0),
+          blobId: payload.blobId ?? null,
+          created: now,
+          modified: now,
+        })
+        created[key] = { id }
+      })
+
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const fn = state.fileNodes.find((item) => item.id === id)
+        if (fn) {
+          Object.assign(fn, patch, { modified: new Date().toISOString() })
+          updated[id] = null
+        }
+      })
+
+      ;((args.destroy ?? []) as Id[]).forEach((id) => {
+        state.fileNodes = state.fileNodes.filter((item) => item.id !== id && item.parentId !== id)
+        destroyed.push(id)
+      })
+
+      return { accountId: ACCOUNT_ID, created, notCreated: {}, updated, notUpdated: {}, destroyed, notDestroyed: {} }
+    }
+
+    case 'x:Certificate/get':
+      return { state: 'mock-cert', list: state.certificates, notFound: [] }
+
+    case 'x:Tracer/get':
+      return { state: 'mock-tracer', list: state.tracers, notFound: [] }
+
+    case 'x:Tracer/set': {
+      Object.entries((args.update ?? {}) as Record<string, Record<string, any>>).forEach(([id, patch]) => {
+        const tr = state.tracers.find((item) => item.id === id)
+        if (tr) Object.assign(tr, patch)
+      })
+      return { state: 'mock-tracer', updated: {}, notUpdated: {} }
+    }
+
+    case 'x:SystemSettings/get':
+      return { state: 'mock-sys', list: [state.systemSettings], notFound: [] }
+
     default:
       throw new Error(`本地模拟服务未实现方法：${name}`)
   }
@@ -588,7 +905,16 @@ export function session(username?: string): JmapSession {
     name: user,
     isPersonal: true,
     isReadOnly: false,
-    accountCapabilities: { [MAIL]: {}, [SUBMISSION]: {}, [STALWART]: {} },
+    accountCapabilities: {
+      [MAIL]: {},
+      [SUBMISSION]: { maxDelayedSend: 2592000 },
+      [SIEVE]: {},
+      [VACATION]: {},
+      [CONTACTS]: {},
+      [CALENDARS]: {},
+      [FILENODE]: {},
+      [STALWART]: {},
+    },
   }
   return {
     apiUrl: '/jmap/',
@@ -597,7 +923,16 @@ export function session(username?: string): JmapSession {
     eventSourceUrl: '/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}',
     username: user,
     accounts: { [ACCOUNT_ID]: account },
-    primaryAccounts: { [MAIL]: ACCOUNT_ID, [SUBMISSION]: ACCOUNT_ID, [STALWART]: ACCOUNT_ID },
+    primaryAccounts: {
+      [MAIL]: ACCOUNT_ID,
+      [SUBMISSION]: ACCOUNT_ID,
+      [SIEVE]: ACCOUNT_ID,
+      [VACATION]: ACCOUNT_ID,
+      [CONTACTS]: ACCOUNT_ID,
+      [CALENDARS]: ACCOUNT_ID,
+      [FILENODE]: ACCOUNT_ID,
+      [STALWART]: ACCOUNT_ID,
+    },
     capabilities: {
       [CORE]: {
         maxSizeUpload: 50_000_000,
@@ -610,6 +945,11 @@ export function session(username?: string): JmapSession {
       },
       [MAIL]: {},
       [SUBMISSION]: {},
+      [SIEVE]: {},
+      [VACATION]: {},
+      [CONTACTS]: {},
+      [CALENDARS]: {},
+      [FILENODE]: {},
       [STALWART]: {},
     },
     state: 'mock-session',

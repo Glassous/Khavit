@@ -129,6 +129,11 @@ export interface Email {
   attachments?: Attachment[]
   htmlBody?: BodyPart[]
   textBody?: BodyPart[]
+  /** 认证结果头（SPF / DKIM / DMARC） */
+  'header:Authentication-Results:asText'?: string | null
+  'header:Received-SPF:asText'?: string | null
+  /** 原始邮件头摘要（查看原始邮件头弹窗用） */
+  headers?: { name: string; value: string }[] | null
 }
 
 export interface Identity {
@@ -175,8 +180,9 @@ export interface AddressBookItem {
 /* ---------------- 管理 API 对象（urn:stalwart:jmap） ---------------- */
 
 export interface PasswordCredential {
-  '@type': 'Password'
+  '@type': 'Password' | 'AppPassword' | 'ApiKey'
   secret: string
+  description?: string | null
   credentialId?: string
   expiresAt?: string | null
   allowedIps?: Record<string, string>
@@ -233,4 +239,160 @@ export interface DomainRecord {
   allowRelaying?: boolean
   reportAddressUri?: string | null
   dnsZoneFile?: string
+}
+
+export interface CertificateRecord {
+  id: Id
+  subject?: string
+  issuer?: string
+  san?: string[]
+  notBefore?: string
+  notAfter?: string
+  autoRenew?: boolean
+  default?: boolean
+}
+
+export interface TracerRecord {
+  id: Id
+  '@type': string
+  enable?: boolean
+  level?: 'trace' | 'debug' | 'info' | 'warn' | 'error'
+  ansi?: boolean
+  buffered?: boolean
+  multiline?: boolean
+}
+
+export interface SystemSettingsRecord {
+  id: Id
+  hostname?: string
+  version?: string
+  uptimeSeconds?: number
+  maxMessageSize?: number
+  defaultQuotaBytes?: number
+  spamFilterEnabled?: boolean
+  fullTextSearchEnabled?: boolean
+}
+
+/* ---------------- Sieve 规则（urn:ietf:params:jmap:sieve） ---------------- */
+
+export interface SieveScriptRecord {
+  id: Id
+  name: string | null
+  blobId: Id
+  isActive: boolean
+}
+
+export type SieveConditionField = 'from' | 'to' | 'subject' | 'body' | 'header'
+export type SieveConditionOp = 'contains' | 'matches' | 'is'
+export type SieveActionType = 'fileinto' | 'markRead' | 'flag' | 'junk' | 'discard' | 'redirect'
+
+export interface SieveRule {
+  id: string
+  name: string
+  enabled: boolean
+  field: SieveConditionField
+  op: SieveConditionOp
+  value: string
+  action: SieveActionType
+  target?: string
+}
+
+/* ---------------- 假期自动回复（urn:ietf:params:jmap:vacationresponse） ---------------- */
+
+export interface VacationResponseRecord {
+  id: 'singleton' | string
+  isEnabled: boolean
+  fromDate: string | null
+  toDate: string | null
+  subject: string | null
+  textBody: string | null
+  htmlBody?: string | null
+}
+
+/* ---------------- 通讯录（urn:ietf:params:jmap:contacts） ---------------- */
+
+export interface AddressBookRecord {
+  id: Id
+  name: string
+  description?: string | null
+  isDefault?: boolean
+  sortOrder?: number
+}
+
+export interface ContactCardRecord {
+  id: Id
+  addressBookIds: Record<Id, boolean>
+  fullName: string
+  emails: string[]
+  phones?: string[]
+  organization?: string | null
+  title?: string | null
+  note?: string | null
+  updatedAt?: string
+}
+
+/* ---------------- 日历（urn:ietf:params:jmap:calendars） ---------------- */
+
+export interface CalendarRecord {
+  id: Id
+  name: string
+  description?: string | null
+  color?: string | null
+  isDefault?: boolean
+  isVisible?: boolean
+}
+
+export type ParticipantStatus = 'needs-action' | 'accepted' | 'tentative' | 'declined'
+
+export interface CalendarEventRecord {
+  id: Id
+  calendarIds: Record<Id, boolean>
+  title: string
+  description?: string | null
+  location?: string | null
+  start: string
+  duration?: string | null
+  end?: string | null
+  allDay?: boolean
+  organizer?: string | null
+  participants?: { name?: string; email: string; status?: ParticipantStatus }[]
+  myStatus?: ParticipantStatus
+}
+
+/* ---------------- 网盘文件（urn:ietf:params:jmap:filenode） ---------------- */
+
+export type FileNodeType = 'Directory' | 'File' | 'SymLink'
+
+export interface FileNodeRecord {
+  id: Id
+  parentId: Id | null
+  name: string
+  nodeType: FileNodeType
+  mediaType?: string | null
+  size: number
+  blobId?: Id | null
+  created?: string
+  modified?: string
+}
+
+/* ---------------- 子地址（+tag） ---------------- */
+
+export interface SubaddressEntry {
+  id: string
+  tag: string
+  address: string
+  note: string
+  blocked: boolean
+  createdAt: string
+}
+
+/* ---------------- 邮件认证结果解析 ---------------- */
+
+export type AuthVerdict = 'pass' | 'fail' | 'softfail' | 'none'
+
+export interface EmailAuthResults {
+  spf: AuthVerdict
+  dkim: AuthVerdict
+  dmarc: AuthVerdict
+  raw: string
 }

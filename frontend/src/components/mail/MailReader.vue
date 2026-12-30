@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronDown, Mail } from 'lucide-vue-next'
+import { ChevronDown, Code2, Download, Mail, PenLine, ShieldBan, ShieldCheck, UserPlus } from 'lucide-vue-next'
 import type { Email } from '../../jmap/types'
+import { useAuthStore } from '../../stores/auth'
 import { useComposerStore } from '../../stores/composer'
+import { useToast } from '../../composables/useToast'
+import { saveContact } from '../../jmap/contacts'
+import { compileSieveRules, listSieveScripts, saveSieveScript } from '../../jmap/sieve'
+import { buildFallbackEml, parseAuthResults } from '../../utils/authResults'
 import { avatarColor, formatAddress, formatBytes, formatFullTime, initialOf } from '../../utils/format'
+import { describeError } from '../../utils/i18n'
 import MailToolbar from './MailToolbar.vue'
 import MailBody from './MailBody.vue'
 import AttachmentList from './AttachmentList.vue'
 import AppSkeleton from '../ui/AppSkeleton.vue'
 import AppEmpty from '../ui/AppEmpty.vue'
+import AppDialog from '../ui/AppDialog.vue'
+import AppButton from '../ui/AppButton.vue'
+import AppBadge from '../ui/AppBadge.vue'
 
 /**
  * 桌面端右侧阅读区。
@@ -27,14 +36,80 @@ const emit = defineEmits<{
   remove: []
 }>()
 
+const auth = useAuthStore()
 const composer = useComposerStore()
+const toast = useToast()
 
 const showDetails = ref(false)
+const headersDialog = ref(false)
 
 const sender = computed(() => props.email?.from?.[0] ?? null)
 const senderEmail = computed(() => sender.value?.email ?? '')
 const starred = computed(() => Boolean(props.email?.keywords?.$flagged))
+const isDraft = computed(() => Boolean(props.email?.keywords?.$draft))
 const subject = computed(() => props.email?.subject?.trim() || '(无主题)')
+const authResults = computed(() => parseAuthResults(props.email))
+
+const authBadgeTone = computed(() => {
+  const r = authResults.value
+  if (!r) return 'neutral' as const
+  if (r.dmarc === 'fail' || r.spf === 'fail' || r.dkim === 'fail') return 'danger' as const
+  if (r.spf === 'pass' || r.dkim === 'pass' || r.dmarc === 'pass') return 'success' as const
+  return 'warn' as const
+})
+
+function exportEml(): void {
+  const email = props.email
+  if (!email) return
+  const content = buildFallbackEml(email)
+  const blob = new Blob([content], { type: 'message/rfc822;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${(email.subject || email.id).replace(/[\\/:*?"<>|]/g, '_')}.eml`
+  a.click()
+  URL.revokeObjectURL(url)
+  toast.success('已导出 .eml')
+}
+
+async function addSenderToContacts(): Promise<void> {
+  if (!auth.accountId || !senderEmail.value) return
+  try {
+    await saveContact(auth.accountId, {
+      fullName: sender.value?.name?.trim() || senderEmail.value.split('@')[0],
+      emails: [senderEmail.value],
+    })
+    toast.success('已保存到通讯录', senderEmail.value)
+  } catch (err) {
+    toast.error('保存失败', describeError(err))
+  }
+}
+
+async function blockSenderWithSieve(): Promise<void> {
+  if (!auth.accountId || !senderEmail.value) return
+  try {
+    const scripts = await listSieveScripts(auth.accountId)
+    const active = scripts.find((s) => s.isActive)
+    const script = compileSieveRules([
+      {
+        id: `block-${Date.now()}`,
+        name: `屏蔽 ${senderEmail.value}`,
+        enabled: true,
+        field: 'from',
+        op: 'contains',
+        value: senderEmail.value,
+        action: 'junk',
+      },
+    ])
+    await saveSieveScript(auth.accountId, active?.name || 'default', script, {
+      id: active?.id,
+      activate: true,
+    })
+    toast.success('已添加 Sieve 屏蔽规则', senderEmail.value)
+  } catch (err) {
+    toast.error('添加规则失败', describeError(err))
+  }
+}
 
 const recipients = computed(() => {
   const email = props.email
@@ -101,11 +176,56 @@ const recipients = computed(() => {
             </span>
 
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span class="text-[13.5px] font-medium text-ink">
                   {{ sender?.name?.trim() || senderEmail || '未知发件人' }}
                 </span>
                 <span class="truncate text-[12px] text-ink-3">&lt;{{ senderEmail }}&gt;</span>
+                <AppBadge v-if="authResults" :tone="authBadgeTone">
+                  <ShieldCheck class="mr-1 h-3 w-3" />
+                  SPF:{{ authResults.spf }} · DKIM:{{ authResults.dkim }} · DMARC:{{ authResults.dmarc }}
+                </AppBadge>
+              </div>
+              <div class="mt-1 flex flex-wrap items-center gap-2">
+                <AppButton
+                  v-if="isDraft"
+                  size="sm"
+                  variant="primary"
+                  @click="composer.openDraft(email)"
+                >
+                  <template #icon><PenLine class="h-3.5 w-3.5" /></template>
+                  继续编辑草稿
+                </AppButton>
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+                  @click="headersDialog = true"
+                >
+                  <Code2 class="h-3 w-3" /> 邮件头
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+                  @click="exportEml"
+                >
+                  <Download class="h-3 w-3" /> 导出 .eml
+                </button>
+                <button
+                  v-if="senderEmail"
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-brand"
+                  @click="addSenderToContacts"
+                >
+                  <UserPlus class="h-3 w-3" /> 存联系人
+                </button>
+                <button
+                  v-if="senderEmail && !isDraft"
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 transition-colors hover:bg-danger/8 hover:text-danger"
+                  @click="blockSenderWithSieve"
+                >
+                  <ShieldBan class="h-3 w-3" /> 屏蔽发件人
+                </button>
               </div>
               <button
                 type="button"
@@ -145,6 +265,25 @@ const recipients = computed(() => {
 
         <AttachmentList v-if="email.attachments?.length" :attachments="email.attachments" />
       </div>
+
+      <AppDialog
+        v-model:open="headersDialog"
+        title="原始邮件头"
+        description="包含发信路径、Message-ID 与 SPF/DKIM/DMARC 验证摘要。"
+        width="620px"
+      >
+        <div class="max-h-[55vh] overflow-auto rounded-lg border border-line bg-surface-2 p-3 text-[11.5px] leading-relaxed text-ink-2 scroll-slim">
+          <p v-for="(h, i) in email.headers ?? []" :key="i" class="selectable mb-1 break-all">
+            <span class="font-semibold text-ink">{{ h.name }}:</span> {{ h.value }}
+          </p>
+          <p v-if="!email.headers?.length" class="text-ink-4">
+            {{ authResults?.raw || '当前邮件未返回原始邮件头详情。' }}
+          </p>
+        </div>
+        <template #footer>
+          <AppButton variant="ghost" @click="headersDialog = false">关闭</AppButton>
+        </template>
+      </AppDialog>
     </template>
   </section>
 </template>

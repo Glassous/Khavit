@@ -21,6 +21,7 @@ export const LIST_PROPERTIES = [
 /** 阅读页需要的字段 */
 export const READ_PROPERTIES = [
   ...LIST_PROPERTIES,
+  'blobId',
   'cc',
   'bcc',
   'replyTo',
@@ -32,6 +33,9 @@ export const READ_PROPERTIES = [
   'attachments',
   'htmlBody',
   'textBody',
+  'header:Authentication-Results:asText',
+  'header:Received-SPF:asText',
+  'headers',
 ]
 
 export async function getMailboxes(accountId: Id): Promise<Mailbox[]> {
@@ -309,4 +313,72 @@ export async function searchEmails(
 export function summarizeUnread(mailboxes: Mailbox[]): { inboxUnread: number; junkUnread: number } {
   const find = (role: string) => mailboxes.find((m) => m.role === role)?.unreadEmails ?? 0
   return { inboxUnread: find('inbox'), junkUnread: find('junk') }
+}
+
+/* --------------------- 自定义文件夹 / 标签（Mailbox/set） --------------------- */
+
+export async function createMailbox(
+  accountId: Id,
+  name: string,
+  parentId: Id | null = null,
+): Promise<Id> {
+  const payload: Record<string, unknown> = { name: name.trim(), isSubscribed: true }
+  if (parentId) payload.parentId = parentId
+  const res = await jmap.callOne<{
+    created?: Record<string, { id: Id }>
+    notCreated?: Record<string, SetFailure>
+  }>('Mailbox/set', { accountId, create: { mb: payload } }, [CORE, MAIL])
+  const created = res.created?.mb
+  if (!created) {
+    const failure = res.notCreated?.mb
+    throw new Error(`创建文件夹失败：${translateFailure(failure?.type, failure?.description)}`)
+  }
+  return created.id
+}
+
+export async function renameMailbox(accountId: Id, mailboxId: Id, name: string): Promise<void> {
+  const res = await jmap.callOne<{ notUpdated?: Record<string, SetFailure> }>(
+    'Mailbox/set',
+    { accountId, update: { [mailboxId]: { name: name.trim() } } },
+    [CORE, MAIL],
+  )
+  assertSetSucceeded(res, '重命名文件夹')
+}
+
+export async function deleteMailbox(
+  accountId: Id,
+  mailboxId: Id,
+  onDestroyRemoveEmails = false,
+): Promise<void> {
+  const res = await jmap.callOne<{ notDestroyed?: Record<string, SetFailure> }>(
+    'Mailbox/set',
+    { accountId, destroy: [mailboxId], onDestroyRemoveEmails },
+    [CORE, MAIL],
+  )
+  assertSetSucceeded(res, '删除文件夹')
+}
+
+/** 增量添加/移除邮件的某个文件夹（标签语义，支持一封邮件多标签） */
+export async function toggleEmailMailbox(
+  accountId: Id,
+  ids: Id[],
+  mailboxId: Id,
+  present: boolean,
+): Promise<void> {
+  if (ids.length === 0) return
+  const update: Record<string, Record<string, boolean | null>> = {}
+  ids.forEach((id) => {
+    update[id] = { [`mailboxIds/${mailboxId}`]: present ? true : null }
+  })
+  const res = await jmap.callOne<{ notUpdated?: Record<string, SetFailure> }>(
+    'Email/set',
+    { accountId, update },
+    [CORE, MAIL],
+  )
+  assertSetSucceeded(res, '更新邮件标签')
+}
+
+/** 下载原始 RFC 5322 .eml 文件 */
+export async function downloadRawEmail(blobId: Id, filename = 'message.eml'): Promise<Blob> {
+  return jmap.downloadBlob(blobId, filename, 'message/rfc822')
 }

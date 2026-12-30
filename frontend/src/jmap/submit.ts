@@ -12,6 +12,62 @@ export async function getIdentities(accountId: Id): Promise<Identity[]> {
   return res.list ?? []
 }
 
+export interface SaveIdentityInput {
+  id?: Id
+  name: string
+  email: string
+  replyTo?: EmailAddress[] | null
+  textSignature?: string
+  htmlSignature?: string
+}
+
+export async function saveIdentity(accountId: Id, input: SaveIdentityInput): Promise<Id> {
+  if (input.id) {
+    const patch: Record<string, unknown> = {
+      name: input.name,
+      textSignature: input.textSignature ?? '',
+      htmlSignature: input.htmlSignature ?? '',
+    }
+    if (input.replyTo?.length) patch.replyTo = input.replyTo
+    const res = await jmap.callOne<{ notUpdated?: Record<string, { type: string; description?: string }> }>(
+      'Identity/set',
+      { accountId, update: { [input.id]: patch } },
+      [CORE, MAIL, SUBMISSION],
+    )
+    const err = res.notUpdated?.[input.id]
+    if (err) throw new Error(translateFailure(err.type, err.description))
+    return input.id
+  }
+
+  const payload: Record<string, unknown> = {
+    name: input.name,
+    email: input.email,
+    textSignature: input.textSignature ?? '',
+    htmlSignature: input.htmlSignature ?? '',
+  }
+  if (input.replyTo?.length) payload.replyTo = input.replyTo
+  const res = await jmap.callOne<{
+    created?: Record<string, { id: Id }>
+    notCreated?: Record<string, { type: string; description?: string }>
+  }>('Identity/set', { accountId, create: { id1: payload } }, [CORE, MAIL, SUBMISSION])
+  const created = res.created?.id1
+  if (!created) {
+    const err = res.notCreated?.id1
+    throw new Error(translateFailure(err?.type, err?.description))
+  }
+  return created.id
+}
+
+export async function deleteIdentity(accountId: Id, identityId: Id): Promise<void> {
+  const res = await jmap.callOne<{ notDestroyed?: Record<string, { type: string; description?: string }> }>(
+    'Identity/set',
+    { accountId, destroy: [identityId] },
+    [CORE, MAIL, SUBMISSION],
+  )
+  const err = res.notDestroyed?.[identityId]
+  if (err) throw new Error(translateFailure(err.type, err.description))
+}
+
 export interface OutgoingAttachment {
   blobId: Id
   type: string
@@ -119,10 +175,21 @@ export interface SubmitParams {
   sentMailboxId: Id
   draftsMailboxId: Id
   envelope: { from: string; to: string[] }
+  /** 可选：FUTURERELEASE 延迟/定时发送（ISO 时间串，如 2026-12-31T08:00:00Z） */
+  sendAt?: string
+  /** 可选：相对延迟秒数（用于服务端撤销发送窗口） */
+  holdForSeconds?: number
 }
 
 /** 提交发信：成功后把邮件从草稿箱移到已发送，并去掉 $draft */
 export async function submitEmail(accountId: Id, params: SubmitParams): Promise<Id> {
+  let mailFromParameters: Record<string, string> | null = null
+  if (params.sendAt) {
+    mailFromParameters = { HOLDUNTIL: params.sendAt }
+  } else if (params.holdForSeconds && params.holdForSeconds > 0) {
+    mailFromParameters = { HOLDFOR: String(Math.round(params.holdForSeconds)) }
+  }
+
   const res = await jmap.callOne<{
     created?: Record<string, { id: Id }>
     notCreated?: Record<string, { type: string; description?: string }>
@@ -135,7 +202,7 @@ export async function submitEmail(accountId: Id, params: SubmitParams): Promise<
           emailId: params.emailId,
           identityId: params.identityId,
           envelope: {
-            mailFrom: { email: params.envelope.from, parameters: null },
+            mailFrom: { email: params.envelope.from, parameters: mailFromParameters },
             rcptTo: params.envelope.to.map((email) => ({ email, parameters: null })),
           },
         },
@@ -160,6 +227,18 @@ export async function submitEmail(accountId: Id, params: SubmitParams): Promise<
   return created.id
 }
 
+/** 取消尚未投递的延迟/定时发送任务 */
+export async function cancelSubmission(accountId: Id, submissionId: Id): Promise<void> {
+  await jmap.callOne(
+    'EmailSubmission/set',
+    {
+      accountId,
+      update: { [submissionId]: { undoStatus: 'canceled' } },
+    },
+    [CORE, MAIL, SUBMISSION],
+  )
+}
+
 /** 一键发送：先落草稿再提交，失败时草稿还在，不会丢内容 */
 export async function sendEmail(
   accountId: Id,
@@ -169,6 +248,8 @@ export async function sendEmail(
     sentMailboxId: Id
     input: OutgoingEmail
     existingDraftId?: Id
+    sendAt?: string
+    holdForSeconds?: number
   },
 ): Promise<{ emailId: Id; submissionId: Id }> {
   const draft = await saveDraft(accountId, params.draftsMailboxId, params.input, params.existingDraftId)
@@ -187,6 +268,8 @@ export async function sendEmail(
     sentMailboxId: params.sentMailboxId,
     draftsMailboxId: params.draftsMailboxId,
     envelope: { from: params.identity.email, to: recipients },
+    sendAt: params.sendAt,
+    holdForSeconds: params.holdForSeconds,
   })
 
   return { emailId: draft.id, submissionId }

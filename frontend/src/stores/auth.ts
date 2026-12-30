@@ -95,6 +95,11 @@ export const useAuthStore = defineStore('auth', () => {
     mailboxes.value = await getMailboxes(accountId.value)
   }
 
+  async function refreshIdentities(): Promise<void> {
+    if (!accountId.value) return
+    identities.value = await getIdentities(accountId.value)
+  }
+
   function logout(): void {
     jmap.logout()
     user.value = ''
@@ -124,5 +129,6 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     refreshMailboxes,
+    refreshIdentities,
   }
 })

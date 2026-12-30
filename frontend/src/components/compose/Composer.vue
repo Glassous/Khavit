@@ -3,8 +3,10 @@ import { computed, nextTick, ref, watch } from 'vue'
 import gsap from 'gsap'
 import {
   CheckCircle2,
+  Clock,
   Cloud,
   CloudOff,
+  FolderOpen,
   Loader2,
   Maximize2,
   Minimize2,
@@ -14,12 +16,44 @@ import {
   X,
 } from 'lucide-vue-next'
 import { useComposerStore } from '../../stores/composer'
+import { useAuthStore } from '../../stores/auth'
+import { listFileNodes } from '../../jmap/filenode'
+import type { FileNodeRecord } from '../../jmap/types'
 import { formatBytes } from '../../utils/format'
 import RecipientInput from './RecipientInput.vue'
 import AttachmentPicker from './AttachmentPicker.vue'
 import AppButton from '../ui/AppButton.vue'
+import AppDialog from '../ui/AppDialog.vue'
 
 const composer = useComposerStore()
+const auth = useAuthStore()
+const scheduleOpen = ref(false)
+const drivePickerOpen = ref(false)
+const driveFiles = ref<FileNodeRecord[]>([])
+const loadingDrive = ref(false)
+
+async function openDrivePicker(): Promise<void> {
+  if (!auth.accountId) return
+  drivePickerOpen.value = true
+  loadingDrive.value = true
+  try {
+    const all = await listFileNodes(auth.accountId)
+    driveFiles.value = all.filter((f) => f.nodeType === 'File' && Boolean(f.blobId))
+  } finally {
+    loadingDrive.value = false
+  }
+}
+
+function pickDriveFile(file: FileNodeRecord): void {
+  composer.addDriveAttachment(file)
+  drivePickerOpen.value = false
+}
+
+function onSelectIdentity(event: Event): void {
+  const id = (event.target as HTMLSelectElement).value
+  const found = auth.identities.find((it) => it.id === id) ?? null
+  composer.applyIdentity(found)
+}
 const bodyRef = ref<HTMLTextAreaElement | null>(null)
 const toRef = ref<InstanceType<typeof RecipientInput> | null>(null)
 /** 抽屉本体：进出场与最大化都由 GSAP 驱动，与列表中卡片展开保持同一套动效语言 */
@@ -320,7 +354,20 @@ function onPick(files: FileList): void {
               >
                 抄送 / 密送
               </button>
-              <span v-if="composer.from" class="ml-auto truncate text-[11.5px] text-ink-4">
+              <div v-if="auth.identities.length > 1" class="ml-auto flex items-center gap-1.5">
+                <span class="text-[11px] text-ink-4">发件人</span>
+                <select
+                  :value="composer.selectedIdentityId"
+                  class="rounded-md border border-line bg-surface-2 px-2 py-0.5 text-[11.5px] text-ink-2 outline-none"
+                  aria-label="选择发信身份"
+                  @change="onSelectIdentity"
+                >
+                  <option v-for="id in auth.identities" :key="id.id" :value="id.id">
+                    {{ id.name ? `${id.name} <${id.email}>` : id.email }}
+                  </option>
+                </select>
+              </div>
+              <span v-else-if="composer.from" class="ml-auto truncate text-[11.5px] text-ink-4">
                 发件人 {{ composer.from.email }}
               </span>
             </div>
@@ -376,10 +423,36 @@ function onPick(files: FileList): void {
           <footer class="shrink-0 border-t border-line bg-surface-2/40 max-lg:pb-[var(--app-safe-bottom)]">
             <div class="flex h-16 w-full items-center gap-2 px-4 sm:px-5">
               <AttachmentPicker :uploading="composer.uploading" @pick="onPick" @drop="onPick" />
+              <button
+                type="button"
+                class="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                v-tooltip="'从网盘添加附件'"
+                @click="openDrivePicker"
+              >
+                <FolderOpen class="h-3.5 w-3.5" />
+                <span class="hidden sm:inline">网盘</span>
+              </button>
 
               <span class="ml-auto hidden text-[11.5px] text-ink-4 sm:block">
-                {{ composer.to.length === 0 ? '至少填一个收件人' : `共 ${composer.to.length + composer.cc.length + composer.bcc.length} 位收件人` }}
+                {{
+                  composer.scheduledAt
+                    ? `定时：${new Date(composer.scheduledAt).toLocaleString('zh-CN')}`
+                    : composer.to.length === 0
+                      ? '至少填一个收件人'
+                      : `共 ${composer.to.length + composer.cc.length + composer.bcc.length} 位收件人`
+                }}
               </span>
+
+              <button
+                type="button"
+                class="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-ink-2 transition-colors hover:bg-surface-2 hover:text-brand"
+                :class="composer.scheduledAt ? 'border-brand/40 bg-brand-ghost text-brand' : ''"
+                aria-label="定时发送"
+                v-tooltip="'定时发送'"
+                @click="scheduleOpen = true"
+              >
+                <Clock class="h-4 w-4" />
+              </button>
 
               <AppButton
                 variant="primary"
@@ -391,12 +464,61 @@ function onPick(files: FileList): void {
                 <template #icon>
                   <Send class="h-4 w-4" />
                 </template>
-                发送
+                {{ composer.scheduledAt ? '定时发送' : '发送' }}
               </AppButton>
             </div>
           </footer>
         </div>
       </div>
     </Transition>
+
+    <AppDialog
+      v-model:open="scheduleOpen"
+      title="定时发送"
+      description="由邮局服务端 FUTURERELEASE 延迟投递（最长 30 天）。"
+      width="380px"
+    >
+      <div class="space-y-3">
+        <label class="block text-[12px] font-medium text-ink-2">投递时间</label>
+        <input
+          v-model="composer.scheduledAt"
+          type="datetime-local"
+          class="h-10 w-full rounded-lg border border-line bg-surface-2 px-3 text-[13px] text-ink outline-none focus:border-brand"
+        />
+      </div>
+      <template #footer>
+        <AppButton variant="ghost" @click="composer.scheduledAt = ''; scheduleOpen = false">清除</AppButton>
+        <AppButton variant="primary" @click="scheduleOpen = false">确定</AppButton>
+      </template>
+    </AppDialog>
+
+    <AppDialog
+      v-model:open="drivePickerOpen"
+      title="从网盘添加附件"
+      description="直接引用邮局 FileNode 中已存储的文件，无需重复上传。"
+      width="440px"
+    >
+      <div v-if="loadingDrive" class="flex items-center justify-center gap-2 py-8 text-[12.5px] text-ink-3">
+        <Loader2 class="h-4 w-4 animate-spin" /> 正在加载网盘文件…
+      </div>
+      <p v-else-if="driveFiles.length === 0" class="py-6 text-center text-[12.5px] text-ink-4">
+        网盘中暂无可选文件
+      </p>
+      <div v-else class="max-h-[280px] space-y-1 overflow-y-auto scroll-slim">
+        <button
+          v-for="file in driveFiles"
+          :key="file.id"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-[12.5px] text-ink transition-colors hover:bg-surface-2"
+          @click="pickDriveFile(file)"
+        >
+          <span class="truncate">{{ file.name }}</span>
+          <span class="ml-2 shrink-0 text-[11px] tabular-nums text-ink-4">{{ formatBytes(file.size) }}</span>
+        </button>
+      </div>
+      <template #footer>
+        <AppButton variant="ghost" @click="drivePickerOpen = false">取消</AppButton>
+      </template>
+    </AppDialog>
   </Teleport>
 </template>

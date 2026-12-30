@@ -3,7 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Archive,
+  Calendar,
   FileText,
+  Filter,
+  Folder,
+  FolderPlus,
+  HardDrive,
   Inbox,
   PenLine,
   Send,
@@ -11,14 +16,22 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Users,
 } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useMailStore } from '../../stores/mail'
 import { useComposerStore } from '../../stores/composer'
+import { createMailbox, deleteMailbox } from '../../jmap/mail'
 import { mailboxLabel, roleOrder } from '../../utils/i18n'
+import { describeError } from '../../utils/i18n'
 import BrandMark from '../ui/BrandMark.vue'
+import AppButton from '../ui/AppButton.vue'
+import AppDialog from '../ui/AppDialog.vue'
+import AppInput from '../ui/AppInput.vue'
 import { useSidebar } from '../../composables/useSidebar'
 import { useIslandPanel } from '../../composables/useIslandPanel'
+import { useToast } from '../../composables/useToast'
+import { useConfirm } from '../../composables/useConfirm'
 import type { IslandPanel } from '../../utils/panel'
 import type { Mailbox } from '../../jmap/types'
 
@@ -35,6 +48,66 @@ const router = useRouter()
 const route = useRoute()
 const { isDesktop, drawerOpen, closeDrawer, drawerDragging, drawerDrag } = useSidebar()
 const { panel, toggle: togglePanel } = useIslandPanel()
+const toast = useToast()
+const { confirm } = useConfirm()
+
+const folderDialog = ref(false)
+const newFolderName = ref('')
+const creatingFolder = ref(false)
+
+const suiteEntries = [
+  { key: 'rules', label: '规则', icon: Filter },
+  { key: 'contacts', label: '通讯录', icon: Users },
+  { key: 'calendar', label: '日历', icon: Calendar },
+  { key: 'drive', label: '网盘', icon: HardDrive },
+] as const
+
+const systemBoxes = computed(() =>
+  [...auth.mailboxes]
+    .filter((b) => Boolean(b.role))
+    .sort((a, b) => roleOrder(a.role) - roleOrder(b.role)),
+)
+
+const customBoxes = computed(() =>
+  [...auth.mailboxes]
+    .filter((b) => !b.role)
+    .sort((a, b) => mailboxLabel(a).localeCompare(mailboxLabel(b), 'zh-CN')),
+)
+
+async function submitNewFolder(): Promise<void> {
+  const name = newFolderName.value.trim()
+  if (!name || !auth.accountId) return
+  creatingFolder.value = true
+  try {
+    await createMailbox(auth.accountId, name)
+    await auth.refreshMailboxes()
+    newFolderName.value = ''
+    folderDialog.value = false
+    toast.success('文件夹已创建', name)
+  } catch (err) {
+    toast.error('创建失败', describeError(err))
+  } finally {
+    creatingFolder.value = false
+  }
+}
+
+async function removeFolder(box: Mailbox): Promise<void> {
+  if (!auth.accountId) return
+  const ok = await confirm({
+    title: `删除文件夹「${box.name}」？`,
+    description: '仅删除该文件夹/标签，文件夹内的邮件不会被删除。',
+    confirmLabel: '删除',
+    tone: 'danger',
+  })
+  if (!ok) return
+  try {
+    await deleteMailbox(auth.accountId, box.id, false)
+    await auth.refreshMailboxes()
+    toast.success('文件夹已删除', box.name)
+  } catch (err) {
+    toast.error('删除失败', describeError(err))
+  }
+}
 
 /* ---------------------------------- 手势 ---------------------------------- */
 
@@ -328,7 +401,7 @@ async function openPanel(next: IslandPanel): Promise<void> {
     -->
     <nav class="flex-1 overflow-y-auto px-3 py-2 scroll-slim max-lg:touch-pan-y" aria-label="邮箱文件夹">
       <button
-        v-for="box in boxes"
+        v-for="box in systemBoxes"
         :key="box.id"
         type="button"
         class="group relative mb-1 flex w-full cursor-pointer items-center rounded-[10px] text-left text-[15px] transition-all duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]"
@@ -341,7 +414,6 @@ async function openPanel(next: IslandPanel): Promise<void> {
         v-tooltip="collapsed ? mailboxLabel(box) : undefined"
         @click="select(box)"
       >
-        <!-- 图标盒宽度固定，折叠时只放大图标本身，居中位置由行内边距带动 -->
         <span class="relative flex w-7 shrink-0 items-center justify-center">
           <component
             :is="roleIcons[box.role ?? ''] ?? FileText"
@@ -383,6 +455,98 @@ async function openPanel(next: IslandPanel): Promise<void> {
           </span>
         </span>
       </button>
+
+      <!-- 自定义文件夹 / 标签 -->
+      <div class="mt-3 pt-2 border-t border-line/60">
+        <div
+          v-if="!collapsed"
+          class="mb-1 flex items-center justify-between px-2 text-[11px] font-medium text-ink-4"
+        >
+          <span>文件夹与标签</span>
+          <button
+            type="button"
+            class="cursor-pointer rounded p-0.5 text-ink-4 transition-colors hover:bg-surface hover:text-brand"
+            aria-label="新建文件夹"
+            v-tooltip="'新建文件夹'"
+            @click="folderDialog = true"
+          >
+            <FolderPlus class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <button
+          v-for="box in customBoxes"
+          :key="box.id"
+          type="button"
+          class="group relative mb-0.5 flex w-full cursor-pointer items-center rounded-[10px] text-left text-[14px] transition-all duration-200"
+          :class="[
+            collapsed ? 'gap-0 py-2.5 pl-[14px]' : 'gap-3 py-2 pl-2 pr-2',
+            isActive(box)
+              ? 'bg-surface font-medium text-ink'
+              : 'text-ink-2 hover:bg-surface/70 hover:text-ink',
+          ]"
+          v-tooltip="collapsed ? mailboxLabel(box) : undefined"
+          @click="select(box)"
+        >
+          <span class="relative flex w-7 shrink-0 items-center justify-center">
+            <Folder
+              class="h-4.5 w-4.5"
+              :class="isActive(box) ? 'text-brand' : 'text-ink-3'"
+              :stroke-width="2"
+            />
+          </span>
+          <span
+            v-if="!collapsed"
+            class="flex min-w-0 flex-1 items-center gap-1"
+          >
+            <span class="flex-1 truncate">{{ mailboxLabel(box) }}</span>
+            <span
+              v-if="box.unreadEmails > 0"
+              class="rounded-full bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-2"
+            >
+              {{ box.unreadEmails }}
+            </span>
+            <button
+              type="button"
+              class="hidden rounded p-0.5 text-ink-4 hover:text-danger group-hover:inline-flex"
+              aria-label="删除文件夹"
+              @click.stop="removeFolder(box)"
+            >
+              <Trash2 class="h-3 w-3" />
+            </button>
+          </span>
+        </button>
+      </div>
+
+      <!-- 邮局效率套件入口 -->
+      <div class="mt-3 border-t border-line/60 pt-2">
+        <p v-if="!collapsed" class="mb-1 px-2 text-[11px] font-medium text-ink-4">邮局工具</p>
+        <button
+          v-for="entry in suiteEntries"
+          :key="entry.key"
+          type="button"
+          class="mb-0.5 flex w-full cursor-pointer items-center rounded-[10px] text-left text-[14px] transition-colors"
+          :class="[
+            collapsed ? 'gap-0 py-2.5 pl-[14px]' : 'gap-3 py-2 pl-2 pr-3',
+            panel === entry.key
+              ? 'bg-surface font-medium text-ink'
+              : 'text-ink-2 hover:bg-surface/70 hover:text-ink',
+          ]"
+          :aria-pressed="panel === entry.key"
+          v-tooltip="collapsed ? entry.label : undefined"
+          @click="openPanel(entry.key)"
+        >
+          <span class="flex w-7 shrink-0 items-center justify-center">
+            <component
+              :is="entry.icon"
+              class="h-4.5 w-4.5"
+              :class="panel === entry.key ? 'text-brand' : 'text-ink-3'"
+              :stroke-width="2"
+            />
+          </span>
+          <span v-if="!collapsed" class="truncate">{{ entry.label }}</span>
+        </button>
+      </div>
     </nav>
 
     <!--
@@ -458,5 +622,30 @@ async function openPanel(next: IslandPanel): Promise<void> {
         </span>
       </button>
     </div>
+
+    <AppDialog
+      v-model:open="folderDialog"
+      title="新建文件夹 / 标签"
+      description="创建后可在邮件中归类，也支持作为 Sieve 自动过滤目标。"
+      width="380px"
+    >
+      <AppInput
+        v-model="newFolderName"
+        label="名称"
+        placeholder="例如：账单、工作、GitHub"
+        @enter="submitNewFolder"
+      />
+      <template #footer>
+        <AppButton variant="ghost" @click="folderDialog = false">取消</AppButton>
+        <AppButton
+          variant="primary"
+          :loading="creatingFolder"
+          :disabled="!newFolderName.trim()"
+          @click="submitNewFolder"
+        >
+          创建
+        </AppButton>
+      </template>
+    </AppDialog>
   </aside>
 </template>

@@ -4,7 +4,26 @@
  * 只在 `import.meta.env.DEV` 下通过动态 import 载入，生产构建不会包含此文件
  * （见 src/jmap/client.ts 里的 MOCK_ENABLED 判断）。
  */
-import type { AccountRecord, Attachment, DomainRecord, Email, EmailAddress, Mailbox, MailboxRights } from '../jmap/types'
+import type {
+  AccountRecord,
+  AddressBookRecord,
+  Attachment,
+  CalendarEventRecord,
+  CalendarRecord,
+  CertificateRecord,
+  ContactCardRecord,
+  DomainRecord,
+  Email,
+  EmailAddress,
+  FileNodeRecord,
+  Identity,
+  Mailbox,
+  MailboxRights,
+  SieveScriptRecord,
+  SystemSettingsRecord,
+  TracerRecord,
+  VacationResponseRecord,
+} from '../jmap/types'
 
 const MINUTE = 60_000
 const GB = 1024 ** 3
@@ -61,6 +80,17 @@ export interface MockState {
   emails: Email[]
   domains: DomainRecord[]
   accounts: AccountRecord[]
+  identities: Identity[]
+  sieveScripts: SieveScriptRecord[]
+  vacation: VacationResponseRecord
+  addressBooks: AddressBookRecord[]
+  contacts: ContactCardRecord[]
+  calendars: CalendarRecord[]
+  calendarEvents: CalendarEventRecord[]
+  fileNodes: FileNodeRecord[]
+  certificates: CertificateRecord[]
+  tracers: TracerRecord[]
+  systemSettings: SystemSettingsRecord
   blobs: Record<string, { name: string; type: string; size: number; text?: string }>
   seq: number
 }
@@ -123,8 +153,15 @@ function seedMail(input: SeedInput, me: EmailAddress): Email {
 
   const when = ago(input.minutesAgo)
 
+  const senderDomain = input.from[1].split('@')[1] ?? 'example.com'
+  const isJunk = input.box === MAILBOX.junk
+  const authHeader = isJunk
+    ? `mail.khavit.dev; spf=softfail smtp.mailfrom=${senderDomain}; dkim=fail header.d=${senderDomain}; dmarc=fail`
+    : `mail.khavit.dev; spf=pass smtp.mailfrom=${senderDomain}; dkim=pass header.d=${senderDomain}; dmarc=pass`
+
   return {
     id: input.id,
+    blobId: `${input.id}-raw`,
     threadId: input.threadId ?? `th-${input.id}`,
     mailboxIds: { [input.box]: true },
     keywords,
@@ -138,6 +175,15 @@ function seedMail(input: SeedInput, me: EmailAddress): Email {
     preview: previewOf(input.text),
     hasAttachment: attachments.length > 0,
     messageId: [`<${input.id}@khavit.dev>`],
+    'header:Authentication-Results:asText': authHeader,
+    headers: [
+      { name: 'From', value: `${input.from[0]} <${input.from[1]}>` },
+      { name: 'To', value: to.map((a) => `${a.name ?? ''} <${a.email}>`).join(', ') },
+      { name: 'Subject', value: input.subject },
+      { name: 'Date', value: when },
+      { name: 'Message-ID', value: `<${input.id}@khavit.dev>` },
+      { name: 'Authentication-Results', value: authHeader },
+    ],
     bodyStructure: {
       partId: 'root',
       blobId: null,
@@ -668,6 +714,140 @@ export function createSeed(username: string): MockState {
     })
   })
 
+  const identities: Identity[] = [
+    {
+      id: 'id-1',
+      name: username.split('@')[0] || '我',
+      email: username,
+      textSignature: '',
+      htmlSignature: '',
+      mayDelete: false,
+    },
+    {
+      id: 'id-2',
+      name: '对外联系',
+      email: `hi@${username.split('@')[1] || 'khavit.dev'}`,
+      textSignature: '--\n发自 Khavit 自建邮局',
+      htmlSignature: '',
+      mayDelete: true,
+    },
+  ]
+
+  const defaultSieve = `require ["fileinto", "imap4flags"];\n\n# rule:r-1 自动归档推广邮件\nif header :contains "subject" "云服务器" {\n  fileinto "Junk Mail";\n  stop;\n}\n`
+  blobs['sieve-blob-1'] = { name: 'default.sieve', type: 'application/sieve', size: defaultSieve.length, text: defaultSieve }
+
+  const sieveScripts: SieveScriptRecord[] = [
+    { id: 'sieve-1', name: 'default', blobId: 'sieve-blob-1', isActive: true },
+  ]
+
+  const vacation: VacationResponseRecord = {
+    id: 'singleton',
+    isEnabled: false,
+    fromDate: null,
+    toDate: null,
+    subject: '休假自动回复',
+    textBody: '我现在正在休假，返回后会尽快回复你的邮件。',
+  }
+
+  const addressBooks: AddressBookRecord[] = [
+    { id: 'ab-1', name: '默认通讯录', description: '个人常用联系人', isDefault: true, sortOrder: 1 },
+  ]
+
+  const contacts: ContactCardRecord[] = [
+    {
+      id: 'ct-1',
+      addressBookIds: { 'ab-1': true },
+      fullName: '陈亦然',
+      emails: ['yiran.chen@khavit.dev'],
+      phones: ['138-0000-1001'],
+      organization: 'Khavit 团队',
+      title: '产品负责人',
+      note: '项目里程碑对接',
+    },
+    {
+      id: 'ct-2',
+      addressBookIds: { 'ab-1': true },
+      fullName: '许清和',
+      emails: ['qinghe@khavit.dev'],
+      organization: 'Khavit 团队',
+      title: '设计师',
+    },
+  ]
+
+  const calendars: CalendarRecord[] = [
+    { id: 'cal-1', name: '个人日历', color: '#3b82f6', isDefault: true, isVisible: true },
+  ]
+
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+  const calendarEvents: CalendarEventRecord[] = [
+    {
+      id: 'ev-1',
+      calendarIds: { 'cal-1': true },
+      title: 'Khavit M3 需求评审',
+      location: '线上会议室',
+      description: '确认邮局新功能排期与移动端同步计划。',
+      organizer: 'yiran.chen@khavit.dev',
+      start: tomorrow,
+      myStatus: 'accepted',
+      participants: [
+        { name: '陈亦然', email: 'yiran.chen@khavit.dev', status: 'accepted' },
+        { name: '许清和', email: 'qinghe@khavit.dev', status: 'tentative' },
+      ],
+    },
+  ]
+
+  const fileNodes: FileNodeRecord[] = [
+    {
+      id: 'fn-dir-1',
+      parentId: null,
+      name: '邮件附件归档',
+      nodeType: 'Directory',
+      size: 0,
+      created: ago(60 * 24 * 3),
+      modified: ago(60 * 12),
+    },
+    {
+      id: 'fn-file-1',
+      parentId: 'fn-dir-1',
+      name: '邮局运维手册.md',
+      nodeType: 'File',
+      mediaType: 'text/markdown',
+      size: 4096,
+      blobId: 'fn-blob-1',
+      created: ago(60 * 24 * 2),
+      modified: ago(60 * 24 * 2),
+    },
+  ]
+  blobs['fn-blob-1'] = { name: '邮局运维手册.md', type: 'text/markdown', size: 4096, text: '# Khavit 运维手册\n\n冷备命令：make backup\n' }
+
+  const certificates: CertificateRecord[] = [
+    {
+      id: 'cert-1',
+      subject: `CN=mail.${username.split('@')[1] || 'khavit.dev'}`,
+      issuer: "Let's Encrypt R11",
+      san: [`mail.${username.split('@')[1] || 'khavit.dev'}`],
+      notBefore: ago(60 * 24 * 30),
+      notAfter: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(),
+      autoRenew: true,
+      default: true,
+    },
+  ]
+
+  const tracers: TracerRecord[] = [
+    { id: 'tr-1', '@type': 'Stdout', enable: true, level: 'info', buffered: true, ansi: false, multiline: false },
+  ]
+
+  const systemSettings: SystemSettingsRecord = {
+    id: 'sys-1',
+    hostname: `mail.${username.split('@')[1] || 'khavit.dev'}`,
+    version: 'Stalwart v1.0.3',
+    uptimeSeconds: 86400 * 12 + 3600 * 5,
+    maxMessageSize: 50_000_000,
+    defaultQuotaBytes: 2 * GB,
+    spamFilterEnabled: false,
+    fullTextSearchEnabled: true,
+  }
+
   return {
     version: 1,
     currentUser: username,
@@ -675,6 +855,17 @@ export function createSeed(username: string): MockState {
     emails,
     domains,
     accounts,
+    identities,
+    sieveScripts,
+    vacation,
+    addressBooks,
+    contacts,
+    calendars,
+    calendarEvents,
+    fileNodes,
+    certificates,
+    tracers,
+    systemSettings,
     blobs,
     seq: 100,
   }

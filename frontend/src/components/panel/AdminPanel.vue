@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
+  Activity,
   Check,
   Copy,
   Globe,
@@ -8,6 +9,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Users,
 } from 'lucide-vue-next'
 import IslandPanel from './IslandPanel.vue'
@@ -15,6 +17,7 @@ import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
 import AppDrawer from '../ui/AppDrawer.vue'
 import AppInput from '../ui/AppInput.vue'
+import AppBadge from '../ui/AppBadge.vue'
 import DomainTable from '../admin/DomainTable.vue'
 import AccountTable from '../admin/AccountTable.vue'
 import AccountDialog from '../admin/AccountDialog.vue'
@@ -22,9 +25,16 @@ import { useAdminStore } from '../../stores/admin'
 import { useIslandPanel } from '../../composables/useIslandPanel'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
+import { getSystemSettings, listCertificates, listTracers, updateTracerLevel } from '../../jmap/admin'
 import { formatBytes } from '../../utils/format'
 import { describeError, formatNumber } from '../../utils/i18n'
-import type { AccountRecord, DomainRecord } from '../../jmap/types'
+import type {
+  AccountRecord,
+  CertificateRecord,
+  DomainRecord,
+  SystemSettingsRecord,
+  TracerRecord,
+} from '../../jmap/types'
 import type { AdminSection } from '../../utils/panel'
 
 const admin = useAdminStore()
@@ -35,7 +45,33 @@ const toast = useToast()
 const sections = [
   { key: 'domains', label: '域名', icon: Globe },
   { key: 'accounts', label: '邮箱账号', icon: Users },
+  { key: 'system', label: '系统与证书', icon: Activity },
 ] as const
+
+const certificates = ref<CertificateRecord[]>([])
+const tracers = ref<TracerRecord[]>([])
+const systemInfo = ref<SystemSettingsRecord | null>(null)
+
+async function loadSystemInfo(): Promise<void> {
+  const [certs, trs, sys] = await Promise.all([
+    listCertificates().catch(() => []),
+    listTracers().catch(() => []),
+    getSystemSettings().catch(() => null),
+  ])
+  certificates.value = certs
+  tracers.value = trs
+  systemInfo.value = sys
+}
+
+async function changeLogLevel(tracer: TracerRecord, level: NonNullable<TracerRecord['level']>): Promise<void> {
+  try {
+    await updateTracerLevel(tracer.id, level)
+    tracer.level = level
+    toast.success('日志级别已更新', level)
+  } catch (err) {
+    toast.error('更新失败', describeError(err))
+  }
+}
 
 const domainDialog = ref(false)
 const newDomain = ref('')
@@ -49,7 +85,7 @@ const editingAccount = ref<AccountRecord | null>(null)
 const enabledDomains = computed(() => admin.domains.filter((item) => item.enable))
 
 onMounted(async () => {
-  await admin.load()
+  await Promise.all([admin.load(), loadSystemInfo()])
 })
 
 async function switchSection(next: AdminSection): Promise<void> {
@@ -254,12 +290,72 @@ async function refresh(): Promise<void> {
           @zone="openZone"
         />
         <AccountTable
-          v-else
+          v-else-if="section === 'accounts'"
           :accounts="admin.accounts"
           :domains="admin.domains"
           @edit="openEdit"
           @remove="removeAccount"
         />
+        <div v-else class="space-y-4">
+          <div class="rounded-[14px] border border-line bg-surface p-4">
+            <h3 class="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+              <ShieldCheck class="h-4 w-4 text-teal" /> TLS 证书状态
+            </h3>
+            <div v-if="certificates.length" class="mt-3 space-y-2">
+              <div
+                v-for="cert in certificates"
+                :key="cert.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/50 px-3 py-2 text-[12.5px]"
+              >
+                <div>
+                  <p class="font-medium text-ink">{{ cert.subject || cert.id }}</p>
+                  <p class="text-[11.5px] text-ink-3">签发方：{{ cert.issuer || '未知' }}</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <AppBadge v-if="cert.autoRenew" tone="success">自动续期</AppBadge>
+                  <span v-if="cert.notAfter" class="text-[11.5px] text-ink-3">
+                    到期：{{ new Date(cert.notAfter).toLocaleDateString('zh-CN') }}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-[12px] text-ink-4">暂无证书数据</p>
+          </div>
+
+          <div class="rounded-[14px] border border-line bg-surface p-4">
+            <h3 class="text-[13.5px] font-semibold text-ink">日志输出（Tracer）</h3>
+            <div v-if="tracers.length" class="mt-3 space-y-2">
+              <div
+                v-for="tr in tracers"
+                :key="tr.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/50 px-3 py-2 text-[12.5px]"
+              >
+                <span class="font-medium text-ink">{{ tr['@type'] }}</span>
+                <select
+                  :value="tr.level ?? 'info'"
+                  class="rounded-md border border-line bg-surface px-2 py-1 text-[12px] text-ink"
+                  @change="changeLogLevel(tr, ($event.target as HTMLSelectElement).value as NonNullable<TracerRecord['level']>)"
+                >
+                  <option value="error">error</option>
+                  <option value="warn">warn</option>
+                  <option value="info">info</option>
+                  <option value="debug">debug</option>
+                  <option value="trace">trace</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="systemInfo" class="rounded-[14px] border border-line bg-surface p-4 text-[12.5px] text-ink-2">
+            <h3 class="mb-2 text-[13.5px] font-semibold text-ink">服务信息</h3>
+            <p>版本：{{ systemInfo.version || 'Stalwart' }} · 主机名：{{ systemInfo.hostname || '-' }}</p>
+            <p class="mt-1">
+              单封邮件上限：{{ systemInfo.maxMessageSize ? formatBytes(systemInfo.maxMessageSize) : '-' }} ·
+              反垃圾引擎：{{ systemInfo.spamFilterEnabled ? '已启用' : '已关闭（省内存）' }} ·
+              全文索引：{{ systemInfo.fullTextSearchEnabled ? '已启用' : '已关闭' }}
+            </p>
+          </div>
+        </div>
       </div>
 
       <p
