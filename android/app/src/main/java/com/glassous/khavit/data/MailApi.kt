@@ -13,7 +13,8 @@ object MailApi {
     )
 
     private val READ_PROPERTIES = LIST_PROPERTIES + listOf(
-        "cc", "bcc", "replyTo", "messageId", "inReplyTo", "references",
+        "blobId", "cc", "bcc", "replyTo", "messageId", "inReplyTo", "references",
+        "headers", "header:Authentication-Results:asText", "header:Received-SPF:asText",
         "bodyStructure", "bodyValues", "attachments", "htmlBody", "textBody",
     )
 
@@ -220,6 +221,102 @@ object MailApi {
         return "destroyed"
     }
 
+    /* --------------------- 自定义文件夹 / 标签（Mailbox/set） --------------------- */
+
+    suspend fun createMailbox(
+        client: JmapClient,
+        accountId: String,
+        name: String,
+        parentId: String? = null,
+    ): String {
+        val payload = JSONObject().apply {
+            put("name", name.trim())
+            put("isSubscribed", true)
+            if (!parentId.isNullOrBlank()) put("parentId", parentId)
+        }
+        val res = client.callOne(
+            "Mailbox/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("create", JSONObject().apply { put("mb", payload) })
+            },
+            listOf(JMAP_CORE, JMAP_MAIL),
+        )
+        val created = res.optJSONObject("created")?.optJSONObject("mb")
+        if (created != null) return created.optString("id")
+        val failure = res.optJSONObject("notCreated")?.optJSONObject("mb")
+        val type = failure?.optString("type", "unknown") ?: "unknown"
+        val desc = failure?.optString("description")?.takeIf { it.isNotBlank() && it != "null" }
+        throw JmapException(type, "创建文件夹失败：${I18n.translateFailure(type, desc)}", detail = desc)
+    }
+
+    suspend fun renameMailbox(
+        client: JmapClient,
+        accountId: String,
+        mailboxId: String,
+        name: String,
+    ) {
+        val res = client.callOne(
+            "Mailbox/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("update", JSONObject().apply {
+                    put(mailboxId, JSONObject().apply { put("name", name.trim()) })
+                })
+            },
+            listOf(JMAP_CORE, JMAP_MAIL),
+        )
+        assertSetSucceeded(res, "重命名文件夹")
+    }
+
+    suspend fun deleteMailbox(
+        client: JmapClient,
+        accountId: String,
+        mailboxId: String,
+        onDestroyRemoveEmails: Boolean = false,
+    ) {
+        val res = client.callOne(
+            "Mailbox/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("destroy", JSONArray().put(mailboxId))
+                put("onDestroyRemoveEmails", onDestroyRemoveEmails)
+            },
+            listOf(JMAP_CORE, JMAP_MAIL),
+        )
+        assertSetSucceeded(res, "删除文件夹")
+    }
+
+    /** 增量添加/移除邮件的某个文件夹（标签语义，支持一封邮件多标签） */
+    suspend fun toggleEmailMailbox(
+        client: JmapClient,
+        accountId: String,
+        ids: List<String>,
+        mailboxId: String,
+        present: Boolean,
+    ) {
+        if (ids.isEmpty()) return
+        val update = JSONObject()
+        ids.forEach { id ->
+            update.put(id, JSONObject().apply {
+                put("mailboxIds/$mailboxId", if (present) true else JSONObject.NULL)
+            })
+        }
+        val res = client.callOne(
+            "Email/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("update", update)
+            },
+            listOf(JMAP_CORE, JMAP_MAIL),
+        )
+        assertSetSucceeded(res, "更新邮件标签")
+    }
+
+    /** 下载原始 RFC 5322 .eml 字节 */
+    suspend fun downloadRawEmail(client: JmapClient, blobId: String, filename: String = "message.eml"): ByteArray =
+        client.downloadBlob(blobId, filename, "message/rfc822")
+
     private fun assertSetSucceeded(res: JSONObject, action: String) {
         val failureObj = firstFailure(res.optJSONObject("notUpdated"))
             ?: firstFailure(res.optJSONObject("notDestroyed"))
@@ -250,6 +347,7 @@ object MailApi {
         unreadEmails = obj.optInt("unreadEmails", 0),
         totalThreads = obj.optInt("totalThreads", 0),
         unreadThreads = obj.optInt("unreadThreads", 0),
+        isSubscribed = obj.optBoolean("isSubscribed", true),
     )
 
     private fun parseEmail(obj: JSONObject): Email {
@@ -292,8 +390,22 @@ object MailApi {
             emptyList()
         }
 
+        val headersArr = obj.optJSONArray("headers")
+        val headers = if (headersArr != null) {
+            List(headersArr.length()) { i ->
+                val h = headersArr.getJSONObject(i)
+                EmailHeader(
+                    name = h.optString("name"),
+                    value = h.optString("value"),
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         return Email(
             id = obj.optString("id"),
+            blobId = obj.optString("blobId").takeIf { it.isNotBlank() && it != "null" },
             threadId = obj.optString("threadId"),
             mailboxIds = mailboxIds,
             keywords = keywords,
@@ -311,6 +423,11 @@ object MailApi {
             messageId = jsonStringList(obj.optJSONArray("messageId")),
             inReplyTo = jsonStringList(obj.optJSONArray("inReplyTo")),
             references = jsonStringList(obj.optJSONArray("references")),
+            headers = headers,
+            headerAuthResults = obj.optString("header:Authentication-Results:asText")
+                .takeIf { it.isNotBlank() && it != "null" },
+            headerReceivedSpf = obj.optString("header:Received-SPF:asText")
+                .takeIf { it.isNotBlank() && it != "null" },
             bodyValues = bodyValues,
             attachments = attachments,
             htmlBody = parseBodyParts(obj.optJSONArray("htmlBody")),

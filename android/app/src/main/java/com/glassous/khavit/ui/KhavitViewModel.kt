@@ -1,11 +1,17 @@
 package com.glassous.khavit.ui
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,20 +20,36 @@ import com.glassous.khavit.data.AccountRecord
 import com.glassous.khavit.data.AdminApi
 import com.glassous.khavit.data.AdminSection
 import com.glassous.khavit.data.Attachment
+import com.glassous.khavit.data.CalendarEventRecord
+import com.glassous.khavit.data.CalendarsApi
+import com.glassous.khavit.data.CertificateRecord
 import com.glassous.khavit.data.ComposeMode
+import com.glassous.khavit.data.ContactCardRecord
+import com.glassous.khavit.data.ContactsApi
 import com.glassous.khavit.data.CreateAccountInput
 import com.glassous.khavit.data.DomainRecord
 import com.glassous.khavit.data.Email
 import com.glassous.khavit.data.EmailAddress
+import com.glassous.khavit.data.FileNodeApi
+import com.glassous.khavit.data.FileNodeRecord
 import com.glassous.khavit.data.Identity
 import com.glassous.khavit.data.JmapException
 import com.glassous.khavit.data.MailApi
 import com.glassous.khavit.data.MailFilter
 import com.glassous.khavit.data.Mailbox
+import com.glassous.khavit.data.MainTab
 import com.glassous.khavit.data.OutgoingAttachment
 import com.glassous.khavit.data.OutgoingEmail
+import com.glassous.khavit.data.PushEventClient
+import com.glassous.khavit.data.SieveApi
+import com.glassous.khavit.data.SieveRule
 import com.glassous.khavit.data.SubmitApi
+import com.glassous.khavit.data.SystemSettingsRecord
 import com.glassous.khavit.data.ThemeMode
+import com.glassous.khavit.data.TracerRecord
+import com.glassous.khavit.data.VacationApi
+import com.glassous.khavit.data.VacationResponseRecord
+import com.glassous.khavit.util.AuthResultsParser
 import com.glassous.khavit.util.Format
 import com.glassous.khavit.util.I18n
 import kotlinx.coroutines.Job
@@ -88,6 +110,7 @@ data class MailState(
 data class ComposeState(
     val visible: Boolean = false,
     val mode: ComposeMode = ComposeMode.NEW,
+    val selectedIdentityId: String? = null,
     val from: EmailAddress? = null,
     val to: List<EmailAddress> = emptyList(),
     val cc: List<EmailAddress> = emptyList(),
@@ -100,6 +123,7 @@ data class ComposeState(
     val sending: Boolean = false,
     val draftId: String? = null,
     val autoSaveState: String = "idle", // idle, saving, saved, error
+    val sendAt: String? = null,
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList(),
 ) {
@@ -111,11 +135,14 @@ data class ComposeState(
 data class SettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val compactDensity: Boolean = false,
+    val notifyEnabled: Boolean = false,
+    val undoSendSeconds: Int = 10,
     val allowedImageSenders: List<String> = emptyList(),
     val account: AccountRecord? = null,
     val domains: List<DomainRecord> = emptyList(),
     val loadingAccount: Boolean = false,
     val savingPassword: Boolean = false,
+    val savingIdentity: Boolean = false,
     val loadError: String = "",
 )
 
@@ -123,6 +150,9 @@ data class AdminState(
     val section: AdminSection = AdminSection.DOMAINS,
     val domains: List<DomainRecord> = emptyList(),
     val accounts: List<AccountRecord> = emptyList(),
+    val certificates: List<CertificateRecord> = emptyList(),
+    val tracers: List<TracerRecord> = emptyList(),
+    val systemInfo: SystemSettingsRecord? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: String = "",
@@ -159,6 +189,8 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
         SettingsState(
             themeMode = prefs.getThemeMode(),
             compactDensity = prefs.isCompactDensity(),
+            notifyEnabled = prefs.isNotifyEnabled(),
+            undoSendSeconds = prefs.getUndoSendSeconds(),
             allowedImageSenders = prefs.getAllowedImageSenders(),
         ),
     )
@@ -167,16 +199,105 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
     private val _admin = MutableStateFlow(AdminState())
     val admin: StateFlow<AdminState> = _admin.asStateFlow()
 
+    private val _contacts = MutableStateFlow(ContactsState())
+    val contacts: StateFlow<ContactsState> = _contacts.asStateFlow()
+
+    private val _calendar = MutableStateFlow(CalendarState())
+    val calendar: StateFlow<CalendarState> = _calendar.asStateFlow()
+
+    private val _drive = MutableStateFlow(DriveState())
+    val drive: StateFlow<DriveState> = _drive.asStateFlow()
+
+    private val _rules = MutableStateFlow(RulesState())
+    val rules: StateFlow<RulesState> = _rules.asStateFlow()
+
+    private val _mainTab = MutableStateFlow(MainTab.MAIL)
+    val mainTab: StateFlow<MainTab> = _mainTab.asStateFlow()
+
     private val _screen = MutableStateFlow(AppScreen.MAIL)
     val screen: StateFlow<AppScreen> = _screen.asStateFlow()
+
+    private val _pendingSubmission = MutableStateFlow<PendingSubmission?>(null)
+    val pendingSubmission: StateFlow<PendingSubmission?> = _pendingSubmission.asStateFlow()
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    private val pushClient = PushEventClient(client, viewModelScope)
+    val pushConnected: StateFlow<Boolean> = pushClient.connected
+
     private var autoSaveJob: Job? = null
+    private var pendingTimerJob: Job? = null
 
     init {
+        ensureNotificationChannel()
+        observePushEvents()
         bootstrap()
+    }
+
+    override fun onCleared() {
+        pushClient.stop()
+        super.onCleared()
+    }
+
+    private fun ensureNotificationChannel() {
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(NOTIFY_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    NOTIFY_CHANNEL_ID,
+                    "新邮件通知",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply { description = "通过 JMAP 实时推送收到新邮件时提醒" },
+            )
+        }
+    }
+
+    private fun observePushEvents() {
+        viewModelScope.launch {
+            pushClient.stateEvents.collect {
+                val prevUnread = _auth.value.mailboxByRole("inbox")?.unreadEmails ?: 0
+                val accountId = _auth.value.accountId.ifBlank { return@collect }
+                val boxes = runCatching { MailApi.getMailboxes(client, accountId) }.getOrNull()
+                if (boxes != null) {
+                    _auth.update { it.copy(mailboxes = boxes) }
+                    val newUnread = _auth.value.mailboxByRole("inbox")?.unreadEmails ?: 0
+                    val delta = newUnread - prevUnread
+                    if (delta > 0 && _settings.value.notifyEnabled) {
+                        postNewMailNotification(delta)
+                    }
+                }
+                if (_screen.value == AppScreen.MAIL && _mainTab.value == MainTab.MAIL) {
+                    loadFirstPage()
+                }
+            }
+        }
+    }
+
+    private fun postNewMailNotification(newCount: Int) {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val notif = NotificationCompat.Builder(app, NOTIFY_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("Khavit 邮局")
+            .setContentText("收到 $newCount 封新邮件")
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIFY_ID, notif)
+    }
+
+    fun selectMainTab(tab: MainTab) {
+        _mainTab.value = tab
+        _screen.value = AppScreen.MAIL
+        when (tab) {
+            MainTab.MAIL -> Unit
+            MainTab.CONTACTS -> if (_contacts.value.contacts.isEmpty()) loadContacts()
+            MainTab.CALENDAR -> if (_calendar.value.events.isEmpty()) loadCalendar()
+            MainTab.DRIVE -> if (_drive.value.nodes.isEmpty()) loadDrive()
+            MainTab.RULES -> if (_rules.value.scripts.isEmpty()) loadRules()
+        }
     }
 
     private fun emitToast(message: String) {
@@ -258,6 +379,7 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
         if (initialBox != null) {
             selectMailbox(initialBox.id)
         }
+        pushClient.start()
     }
 
     fun refreshMailboxes() {
@@ -269,13 +391,114 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun createFolder(name: String, parentId: String? = null) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                MailApi.createMailbox(client, accountId, trimmed, parentId)
+                refreshMailboxes()
+                emitToast("已创建文件夹「$trimmed」")
+            }.onFailure { emitToast(I18n.describeError(it, "创建文件夹失败")) }
+        }
+    }
+
+    fun renameFolder(mailbox: Mailbox, newName: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                MailApi.renameMailbox(client, accountId, mailbox.id, trimmed)
+                refreshMailboxes()
+                emitToast("已重命名为「$trimmed」")
+            }.onFailure { emitToast(I18n.describeError(it, "重命名失败")) }
+        }
+    }
+
+    fun deleteFolder(mailbox: Mailbox) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                MailApi.deleteMailbox(client, accountId, mailbox.id)
+                if (_mail.value.currentMailboxId == mailbox.id) {
+                    _auth.value.mailboxByRole("inbox")?.let { selectMailbox(it.id) }
+                }
+                refreshMailboxes()
+                emitToast("已删除文件夹「${mailbox.name}」")
+            }.onFailure { emitToast(I18n.describeError(it, "删除文件夹失败")) }
+        }
+    }
+
+    fun toggleEmailTag(email: Email, mailbox: Mailbox) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        val present = email.mailboxIds[mailbox.id] != true
+        viewModelScope.launch {
+            runCatching {
+                MailApi.toggleEmailMailbox(client, accountId, listOf(email.id), mailbox.id, present)
+                _mail.update { s ->
+                    val patch: (Email) -> Email = { e ->
+                        if (e.id != email.id) e
+                        else {
+                            val map = e.mailboxIds.toMutableMap()
+                            if (present) map[mailbox.id] = true else map.remove(mailbox.id)
+                            e.copy(mailboxIds = map)
+                        }
+                    }
+                    s.copy(
+                        emails = s.emails.map(patch),
+                        selectedEmail = s.selectedEmail?.let(patch),
+                    )
+                }
+                refreshMailboxes()
+                emitToast(if (present) "已添加标签「${I18n.mailboxLabel(mailbox)}」" else "已移除标签「${I18n.mailboxLabel(mailbox)}」")
+            }.onFailure { emitToast(I18n.describeError(it, "更新标签失败")) }
+        }
+    }
+
+    fun exportRawEmail(context: Context, email: Email) {
+        viewModelScope.launch {
+            try {
+                val safeSubject = (email.subject ?: "message").replace(Regex("[\\\\/:*?\"<>|]"), "_").take(40)
+                val filename = "${safeSubject}.eml"
+                val bytes = if (!email.blobId.isNullOrBlank()) {
+                    runCatching { MailApi.downloadRawEmail(client, email.blobId, filename) }
+                        .getOrElse { AuthResultsParser.buildFallbackEml(email).toByteArray(Charsets.UTF_8) }
+                } else {
+                    AuthResultsParser.buildFallbackEml(email).toByteArray(Charsets.UTF_8)
+                }
+                val dir = File(context.cacheDir, "eml").apply { mkdirs() }
+                val file = File(dir, filename)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "message/rfc822"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(Intent.createChooser(intent, "导出原始邮件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "导出失败"))
+            }
+        }
+    }
+
     fun logout() {
+        pushClient.stop()
         client.logout()
         autoSaveJob?.cancel()
+        pendingTimerJob?.cancel()
         _auth.value = AuthState(serverUrl = client.currentServerUrl, bootstrapped = true)
         _mail.value = MailState()
         _compose.value = ComposeState()
         _admin.value = AdminState()
+        _contacts.value = ContactsState()
+        _calendar.value = CalendarState()
+        _drive.value = DriveState()
+        _rules.value = RulesState()
+        _pendingSubmission.value = null
+        _mainTab.value = MainTab.MAIL
         _screen.value = AppScreen.MAIL
     }
 
@@ -592,9 +815,48 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
     private fun primaryFrom(): EmailAddress? =
         _auth.value.primaryIdentity?.let { EmailAddress(it.name, it.email) }
 
-    fun openComposeNew() {
+    fun openComposeNew(prefillTo: EmailAddress? = null) {
         autoSaveJob?.cancel()
-        _compose.value = ComposeState(visible = true, mode = ComposeMode.NEW, from = primaryFrom())
+        val id = _auth.value.primaryIdentity
+        val sig = id?.textSignature?.takeIf { it.isNotBlank() }?.let { "\n\n--\n$it" }.orEmpty()
+        _compose.value = ComposeState(
+            visible = true,
+            mode = ComposeMode.NEW,
+            selectedIdentityId = id?.id,
+            from = id?.let { EmailAddress(it.name, it.email) },
+            to = listOfNotNull(prefillTo),
+            text = sig,
+        )
+    }
+
+    fun selectComposeIdentity(identity: Identity) {
+        _compose.update {
+            it.copy(
+                selectedIdentityId = identity.id,
+                from = EmailAddress(identity.name, identity.email),
+            )
+        }
+    }
+
+    fun addDriveAttachment(node: FileNodeRecord) {
+        val blobId = node.blobId ?: return
+        _compose.update { s ->
+            if (s.attachments.any { it.blobId == blobId }) s
+            else s.copy(
+                attachments = s.attachments + OutgoingAttachment(
+                    blobId = blobId,
+                    type = node.mediaType ?: "application/octet-stream",
+                    name = node.name,
+                    size = node.size,
+                ),
+            )
+        }
+        emitToast("已添加网盘附件：${node.name}")
+        scheduleAutoSave()
+    }
+
+    fun setComposeSendAt(iso: String?) {
+        _compose.update { it.copy(sendAt = iso) }
     }
 
     fun openReply(email: Email, all: Boolean = false) {
@@ -739,10 +1001,12 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
     fun sendEmail() {
         val state = _compose.value
         val accountId = _auth.value.accountId.ifBlank { return }
-        val identity = _auth.value.primaryIdentity ?: run {
-            emitToast("缺少发信身份，请先在设置中检查账号")
-            return
-        }
+        val identity = _auth.value.identities.firstOrNull { it.id == state.selectedIdentityId }
+            ?: _auth.value.primaryIdentity
+            ?: run {
+                emitToast("缺少发信身份，请先在设置中检查账号")
+                return
+            }
         val draftsId = _auth.value.mailboxByRole("drafts")?.id ?: run {
             emitToast("找不到草稿箱")
             return
@@ -756,11 +1020,14 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val scheduled = state.sendAt
+        val holdSeconds = if (scheduled.isNullOrBlank()) _settings.value.undoSendSeconds else 0
+
         autoSaveJob?.cancel()
         viewModelScope.launch {
             _compose.update { it.copy(sending = true) }
             try {
-                SubmitApi.sendEmail(
+                val (_, submissionId) = SubmitApi.sendEmail(
                     client = client,
                     accountId = accountId,
                     identity = identity,
@@ -768,15 +1035,44 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
                     sentMailboxId = sentId,
                     input = buildOutgoing(state),
                     existingDraftId = state.draftId,
+                    sendAt = scheduled,
+                    holdForSeconds = holdSeconds,
                 )
+                val subject = state.subject.ifBlank { "(无主题)" }
                 _compose.value = ComposeState()
-                emitToast("邮件已发送")
+                if (!scheduled.isNullOrBlank()) {
+                    emitToast("已安排定时发送")
+                } else if (holdSeconds > 0) {
+                    _pendingSubmission.value = PendingSubmission(submissionId, subject, holdSeconds)
+                    pendingTimerJob?.cancel()
+                    pendingTimerJob = viewModelScope.launch {
+                        delay(holdSeconds * 1000L)
+                        _pendingSubmission.value = null
+                    }
+                    emitToast("邮件已提交（${holdSeconds} 秒内可撤销）")
+                } else {
+                    emitToast("邮件已发送")
+                }
                 refreshMailboxes()
                 loadFirstPage()
             } catch (e: Exception) {
                 _compose.update { it.copy(sending = false) }
                 emitToast(I18n.describeError(e, "发送失败，请稍后重试"))
             }
+        }
+    }
+
+    fun cancelPendingSubmission() {
+        val pending = _pendingSubmission.value ?: return
+        val accountId = _auth.value.accountId.ifBlank { return }
+        pendingTimerJob?.cancel()
+        _pendingSubmission.value = null
+        viewModelScope.launch {
+            runCatching {
+                SubmitApi.cancelSubmission(client, accountId, pending.submissionId)
+                refreshMailboxes()
+                emitToast("已撤销发送")
+            }.onFailure { emitToast(I18n.describeError(it, "撤销失败")) }
         }
     }
 
@@ -825,6 +1121,46 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
         emitToast("已清空放行名单")
     }
 
+    fun setNotifyEnabled(enabled: Boolean) {
+        prefs.saveNotifyEnabled(enabled)
+        _settings.update { it.copy(notifyEnabled = enabled) }
+        emitToast(if (enabled) "已开启新邮件通知" else "已关闭新邮件通知")
+    }
+
+    fun setUndoSendSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 60)
+        prefs.saveUndoSendSeconds(clamped)
+        _settings.update { it.copy(undoSendSeconds = clamped) }
+    }
+
+    fun savePrimaryIdentity(displayName: String, textSignature: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        val primary = _auth.value.primaryIdentity ?: run {
+            emitToast("未找到发信身份")
+            return
+        }
+        viewModelScope.launch {
+            _settings.update { it.copy(savingIdentity = true) }
+            try {
+                SubmitApi.saveIdentity(
+                    client = client,
+                    accountId = accountId,
+                    id = primary.id,
+                    name = displayName.trim(),
+                    email = primary.email,
+                    textSignature = textSignature,
+                )
+                val refreshed = runCatching { SubmitApi.getIdentities(client, accountId) }.getOrNull()
+                if (refreshed != null) _auth.update { it.copy(identities = refreshed) }
+                emitToast("发信身份与签名已保存")
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "保存身份失败"))
+            } finally {
+                _settings.update { it.copy(savingIdentity = false) }
+            }
+        }
+    }
+
     fun changeOwnPassword(newPassword: String, onDone: (Boolean) -> Unit) {
         val accountId = _auth.value.accountId.ifBlank { return }
         viewModelScope.launch {
@@ -854,12 +1190,56 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val domains = AdminApi.listDomains(client)
                 val accounts = AdminApi.listAccounts(client)
-                _admin.update { it.copy(domains = domains, accounts = accounts, loading = false) }
+                val certs = runCatching { AdminApi.listCertificates(client) }.getOrDefault(emptyList())
+                val tracers = runCatching { AdminApi.listTracers(client) }.getOrDefault(emptyList())
+                val sys = runCatching { AdminApi.getSystemSettings(client) }.getOrNull()
+                _admin.update {
+                    it.copy(
+                        domains = domains,
+                        accounts = accounts,
+                        certificates = certs,
+                        tracers = tracers,
+                        systemInfo = sys,
+                        loading = false,
+                    )
+                }
             } catch (e: Exception) {
                 _admin.update {
                     it.copy(loading = false, error = I18n.describeError(e, "加载管理数据失败"))
                 }
             }
+        }
+    }
+
+    fun updateTracerLevel(tracer: TracerRecord, level: String) {
+        viewModelScope.launch {
+            runCatching {
+                AdminApi.updateTracerLevel(client, tracer.id, level)
+                _admin.update { s ->
+                    s.copy(tracers = s.tracers.map { if (it.id == tracer.id) it.copy(level = level) else it })
+                }
+                emitToast("日志级别已更新为 $level")
+            }.onFailure { emitToast(I18n.describeError(it, "更新日志级别失败")) }
+        }
+    }
+
+    fun addAccountCredential(account: AccountRecord, type: String, secret: String, description: String) {
+        viewModelScope.launch {
+            runCatching {
+                AdminApi.addAccountCredential(client, account, type, secret, description)
+                loadAdmin()
+                emitToast("已添加 $type 凭据")
+            }.onFailure { emitToast(I18n.describeError(it, "添加凭据失败")) }
+        }
+    }
+
+    fun removeAccountCredential(account: AccountRecord, key: String) {
+        viewModelScope.launch {
+            runCatching {
+                AdminApi.removeAccountCredential(client, account, key)
+                loadAdmin()
+                emitToast("已移除凭据")
+            }.onFailure { emitToast(I18n.describeError(it, "移除凭据失败")) }
         }
     }
 
@@ -956,7 +1336,330 @@ class KhavitViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /* ---------------- Contacts ---------------- */
+
+    fun updateContactsQuery(q: String) {
+        _contacts.update { it.copy(query = q) }
+    }
+
+    fun loadContacts() {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _contacts.update { it.copy(loading = true, error = "") }
+            try {
+                val books = runCatching { ContactsApi.listAddressBooks(client, accountId) }.getOrDefault(emptyList())
+                val list = ContactsApi.listContacts(client, accountId)
+                _contacts.update { it.copy(addressBooks = books, contacts = list, loading = false) }
+            } catch (e: Exception) {
+                _contacts.update { it.copy(loading = false, error = I18n.describeError(e, "加载通讯录失败")) }
+            }
+        }
+    }
+
+    fun saveContact(record: ContactCardRecord, onDone: (Boolean) -> Unit = {}) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _contacts.update { it.copy(saving = true) }
+            try {
+                val bookId = _contacts.value.addressBooks.firstOrNull { it.isDefault }?.id
+                    ?: _contacts.value.addressBooks.firstOrNull()?.id
+                val payload = if (record.addressBookIds.isEmpty() && bookId != null) {
+                    record.copy(addressBookIds = mapOf(bookId to true))
+                } else record
+                ContactsApi.saveContact(client, accountId, payload)
+                loadContacts()
+                emitToast(if (record.id.isBlank()) "已添加联系人" else "已更新联系人")
+                onDone(true)
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "保存联系人失败"))
+                onDone(false)
+            } finally {
+                _contacts.update { it.copy(saving = false) }
+            }
+        }
+    }
+
+    fun deleteContact(id: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                ContactsApi.deleteContact(client, accountId, id)
+                _contacts.update { s -> s.copy(contacts = s.contacts.filterNot { it.id == id }) }
+                emitToast("已删除联系人")
+            }.onFailure { emitToast(I18n.describeError(it, "删除联系人失败")) }
+        }
+    }
+
+    /* ---------------- Calendar ---------------- */
+
+    fun loadCalendar() {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _calendar.update { it.copy(loading = true, error = "") }
+            try {
+                val cals = runCatching { CalendarsApi.listCalendars(client, accountId) }.getOrDefault(emptyList())
+                val events = CalendarsApi.listEvents(client, accountId)
+                _calendar.update { it.copy(calendars = cals, events = events, loading = false) }
+            } catch (e: Exception) {
+                _calendar.update { it.copy(loading = false, error = I18n.describeError(e, "加载日历失败")) }
+            }
+        }
+    }
+
+    fun createCalendarEvent(event: CalendarEventRecord, onDone: (Boolean) -> Unit = {}) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _calendar.update { it.copy(saving = true) }
+            try {
+                val calId = _calendar.value.calendars.firstOrNull { it.isDefault }?.id
+                    ?: _calendar.value.calendars.firstOrNull()?.id
+                val payload = if (event.calendarIds.isEmpty() && calId != null) {
+                    event.copy(calendarIds = mapOf(calId to true))
+                } else event
+                CalendarsApi.createEvent(client, accountId, payload)
+                loadCalendar()
+                emitToast("已添加到日历")
+                onDone(true)
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "创建日程失败"))
+                onDone(false)
+            } finally {
+                _calendar.update { it.copy(saving = false) }
+            }
+        }
+    }
+
+    fun updateEventRsvp(eventId: String, status: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                CalendarsApi.updateRsvp(client, accountId, eventId, status)
+                _calendar.update { s ->
+                    s.copy(events = s.events.map { if (it.id == eventId) it.copy(myStatus = status) else it })
+                }
+                emitToast("已更新 RSVP 状态")
+            }.onFailure { emitToast(I18n.describeError(it, "更新失败")) }
+        }
+    }
+
+    fun deleteCalendarEvent(eventId: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                CalendarsApi.deleteEvent(client, accountId, eventId)
+                _calendar.update { s -> s.copy(events = s.events.filterNot { it.id == eventId }) }
+                emitToast("已删除日程")
+            }.onFailure { emitToast(I18n.describeError(it, "删除日程失败")) }
+        }
+    }
+
+    fun importIcsAttachment(attachment: Attachment, status: String = "accepted") {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = client.downloadBlob(attachment.blobId, attachment.name ?: "invite.ics", attachment.type)
+                val parsed = CalendarsApi.parseIcsPreview(String(bytes, Charsets.UTF_8))
+                    ?: throw IllegalStateException("无法解析 .ics 会议邀请")
+                createCalendarEvent(parsed.copy(myStatus = status))
+            }.onFailure { emitToast(I18n.describeError(it, "解析会议邀请失败")) }
+        }
+    }
+
+    /* ---------------- Drive (FileNode) ---------------- */
+
+    fun loadDrive() {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _drive.update { it.copy(loading = true, error = "") }
+            try {
+                val list = FileNodeApi.listNodes(client, accountId)
+                _drive.update { it.copy(nodes = list, loading = false) }
+            } catch (e: Exception) {
+                _drive.update { it.copy(loading = false, error = I18n.describeError(e, "加载网盘失败")) }
+            }
+        }
+    }
+
+    fun openDriveFolder(parentId: String?) {
+        _drive.update { it.copy(currentParentId = parentId) }
+    }
+
+    fun createDriveDirectory(name: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                FileNodeApi.createDirectory(client, accountId, name, _drive.value.currentParentId)
+                loadDrive()
+                emitToast("已新建文件夹「${name.trim()}」")
+            }.onFailure { emitToast(I18n.describeError(it, "新建文件夹失败")) }
+        }
+    }
+
+    fun uploadDriveFiles(resolver: ContentResolver, uris: List<Uri>) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _drive.update { it.copy(uploading = true) }
+            uris.forEach { uri ->
+                val name = queryDisplayName(resolver, uri) ?: "文件"
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                runCatching {
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取文件")
+                    val uploaded = client.upload(bytes, mime)
+                    FileNodeApi.createFileFromBlob(
+                        client = client,
+                        accountId = accountId,
+                        name = name,
+                        blobId = uploaded.blobId,
+                        mediaType = uploaded.type.ifBlank { mime },
+                        size = uploaded.size,
+                        parentId = _drive.value.currentParentId,
+                    )
+                }.onFailure { emitToast("上传失败：$name") }
+            }
+            _drive.update { it.copy(uploading = false) }
+            loadDrive()
+            emitToast("上传完成")
+        }
+    }
+
+    fun downloadDriveFile(context: Context, node: FileNodeRecord) {
+        val blobId = node.blobId ?: return
+        viewModelScope.launch {
+            _drive.update { it.copy(downloadingNodeId = node.id) }
+            try {
+                val bytes = client.downloadBlob(blobId, node.name, node.mediaType ?: "application/octet-stream")
+                val dir = File(context.cacheDir, "drive").apply { mkdirs() }
+                val safeName = node.name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val file = File(dir, safeName)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, node.mediaType?.ifBlank { "*/*" } ?: "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(Intent.createChooser(intent, "打开文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "下载文件失败"))
+            } finally {
+                _drive.update { it.copy(downloadingNodeId = null) }
+            }
+        }
+    }
+
+    fun renameDriveNode(node: FileNodeRecord, newName: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                FileNodeApi.renameNode(client, accountId, node.id, newName)
+                loadDrive()
+                emitToast("已重命名")
+            }.onFailure { emitToast(I18n.describeError(it, "重命名失败")) }
+        }
+    }
+
+    fun deleteDriveNode(node: FileNodeRecord) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                FileNodeApi.deleteNode(client, accountId, node.id)
+                loadDrive()
+                emitToast("已删除「${node.name}」")
+            }.onFailure { emitToast(I18n.describeError(it, "删除失败")) }
+        }
+    }
+
+    /* ---------------- Rules (Sieve & Vacation) ---------------- */
+
+    fun setRulesSection(index: Int) {
+        _rules.update { it.copy(section = index) }
+    }
+
+    fun loadRules() {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _rules.update { it.copy(loading = true, error = "") }
+            try {
+                val scripts = runCatching { SieveApi.listScripts(client, accountId) }.getOrDefault(emptyList())
+                val vacation = runCatching { VacationApi.get(client, accountId) }.getOrDefault(VacationResponseRecord())
+                _rules.update { it.copy(scripts = scripts, vacation = vacation, loading = false) }
+            } catch (e: Exception) {
+                _rules.update { it.copy(loading = false, error = I18n.describeError(e, "加载规则失败")) }
+            }
+        }
+    }
+
+    fun addOrUpdateSieveRule(rule: SieveRule) {
+        _rules.update { s ->
+            val exists = s.rules.any { it.id == rule.id }
+            val next = if (exists) s.rules.map { if (it.id == rule.id) rule else it } else s.rules + rule
+            s.copy(rules = next)
+        }
+    }
+
+    fun deleteSieveRule(ruleId: String) {
+        _rules.update { s -> s.copy(rules = s.rules.filterNot { it.id == ruleId }) }
+    }
+
+    fun saveAndActivateSieveRules(name: String = "khavit-rules") {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        val scriptContent = SieveApi.compileSieveRules(_rules.value.rules)
+        val existing = _rules.value.scripts.firstOrNull { it.name == name }?.id
+        viewModelScope.launch {
+            _rules.update { it.copy(saving = true) }
+            try {
+                SieveApi.saveScript(client, accountId, name, scriptContent, existing, activate = true)
+                loadRules()
+                emitToast("过滤规则已保存并激活")
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "保存过滤规则失败"))
+            } finally {
+                _rules.update { it.copy(saving = false) }
+            }
+        }
+    }
+
+    fun activateSieveScript(scriptId: String?) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                SieveApi.activateScript(client, accountId, scriptId)
+                loadRules()
+                emitToast(if (scriptId != null) "脚本已激活" else "已停用脚本")
+            }.onFailure { emitToast(I18n.describeError(it, "切换脚本失败")) }
+        }
+    }
+
+    fun deleteSieveScript(scriptId: String) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                SieveApi.deleteScript(client, accountId, scriptId)
+                loadRules()
+                emitToast("已删除脚本")
+            }.onFailure { emitToast(I18n.describeError(it, "删除脚本失败")) }
+        }
+    }
+
+    fun saveVacationResponse(record: VacationResponseRecord) {
+        val accountId = _auth.value.accountId.ifBlank { return }
+        viewModelScope.launch {
+            _rules.update { it.copy(saving = true) }
+            try {
+                VacationApi.save(client, accountId, record)
+                _rules.update { it.copy(vacation = record) }
+                emitToast(if (record.isEnabled) "已开启假期自动回复" else "假期回复设置已保存")
+            } catch (e: Exception) {
+                emitToast(I18n.describeError(e, "保存假期回复失败"))
+            } finally {
+                _rules.update { it.copy(saving = false) }
+            }
+        }
+    }
+
     companion object {
         private const val PAGE_SIZE = 50
+        private const val NOTIFY_CHANNEL_ID = "khavit_mail_push"
+        private const val NOTIFY_ID = 1001
     }
 }

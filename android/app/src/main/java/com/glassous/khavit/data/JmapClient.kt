@@ -20,6 +20,13 @@ const val JMAP_CORE = "urn:ietf:params:jmap:core"
 const val JMAP_MAIL = "urn:ietf:params:jmap:mail"
 const val JMAP_SUBMISSION = "urn:ietf:params:jmap:submission"
 const val JMAP_QUOTA = "urn:ietf:params:jmap:quota"
+const val JMAP_SIEVE = "urn:ietf:params:jmap:sieve"
+const val JMAP_VACATION = "urn:ietf:params:jmap:vacationresponse"
+const val JMAP_CONTACTS = "urn:ietf:params:jmap:contacts"
+const val JMAP_CALENDARS = "urn:ietf:params:jmap:calendars"
+const val JMAP_FILENODE = "urn:ietf:params:jmap:filenode"
+const val JMAP_METADATA = "urn:ietf:params:jmap:metadata"
+const val JMAP_BLOB = "urn:ietf:params:jmap:blob"
 const val JMAP_STALWART = "urn:stalwart:jmap"
 
 const val DEFAULT_SERVER_URL = "https://khavit.kamisato.top"
@@ -47,6 +54,12 @@ class JmapClient(private val prefs: SecurePrefs) {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    internal val eventStreamHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private var serverUrl: String = normalizeServerUrl(prefs.getServerUrl())
     private var user: String = ""
@@ -82,14 +95,14 @@ class JmapClient(private val prefs: SecurePrefs) {
         prefs.clearSession()
     }
 
-    private fun authHeader(): String {
+    internal fun authHeader(): String {
         if (!authenticated) throw JmapException("unauthorized", "尚未登录")
         val raw = "$user:$pass".toByteArray(StandardCharsets.UTF_8)
         val encoded = Base64.encodeToString(raw, Base64.NO_WRAP)
         return "Basic $encoded"
     }
 
-    private fun joinUrl(path: String): String {
+    internal fun joinUrl(path: String): String {
         if (path.startsWith("http://", ignoreCase = true) ||
             path.startsWith("https://", ignoreCase = true)
         ) {
@@ -339,6 +352,7 @@ class JmapClient(private val prefs: SecurePrefs) {
             primaryAccounts = primary,
             capabilities = caps,
             state = json.optString("state").takeIf { it.isNotBlank() },
+            eventSourceUrl = json.optString("eventSourceUrl").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 

@@ -213,6 +213,122 @@ object AdminApi {
         )
     }
 
+    /* ---------------- AppPassword / API Key 管理 ---------------- */
+
+    suspend fun addAccountCredential(
+        client: JmapClient,
+        account: AccountRecord,
+        type: String, // AppPassword or ApiKey
+        secret: String,
+        description: String,
+    ) {
+        val next = JSONObject()
+        var maxKey = 0
+        account.credentials.forEach { (k, v) ->
+            k.toIntOrNull()?.let { if (it > maxKey) maxKey = it }
+            next.put(k, JSONObject().apply {
+                put("@type", v.type)
+                if (!v.secret.isNullOrBlank()) put("secret", v.secret)
+                if (!v.description.isNullOrBlank()) put("description", v.description)
+            })
+        }
+        next.put((maxKey + 1).toString(), JSONObject().apply {
+            put("@type", type)
+            put("secret", secret)
+            if (description.isNotBlank()) put("description", description.trim())
+        })
+        val res = client.callOne(
+            "x:Account/set",
+            JSONObject().apply {
+                put("update", JSONObject().apply {
+                    put(account.id, JSONObject().apply { put("credentials", next) })
+                })
+            },
+            USING,
+        )
+        assertAccountUpdated(res, account.id, "添加凭证失败")
+    }
+
+    suspend fun removeAccountCredential(
+        client: JmapClient,
+        account: AccountRecord,
+        key: String,
+    ) {
+        val next = JSONObject()
+        account.credentials.filterKeys { it != key }.forEach { (k, v) ->
+            next.put(k, JSONObject().apply {
+                put("@type", v.type)
+                if (!v.secret.isNullOrBlank()) put("secret", v.secret)
+                if (!v.description.isNullOrBlank()) put("description", v.description)
+            })
+        }
+        val res = client.callOne(
+            "x:Account/set",
+            JSONObject().apply {
+                put("update", JSONObject().apply {
+                    put(account.id, JSONObject().apply { put("credentials", next) })
+                })
+            },
+            USING,
+        )
+        assertAccountUpdated(res, account.id, "删除凭证失败")
+    }
+
+    /* ---------------- 系统状态 / 证书 / 日志 ---------------- */
+
+    suspend fun listCertificates(client: JmapClient): List<CertificateRecord> {
+        val res = client.callOne("x:Certificate/get", JSONObject().apply { put("ids", JSONObject.NULL) }, USING)
+        val arr = res.optJSONArray("list") ?: return emptyList()
+        return List(arr.length()) { i ->
+            val obj = arr.getJSONObject(i)
+            CertificateRecord(
+                id = obj.optString("id"),
+                subject = obj.optString("subject").takeIf { it.isNotBlank() && it != "null" },
+                issuer = obj.optString("issuer").takeIf { it.isNotBlank() && it != "null" },
+                notAfter = obj.optString("notAfter").takeIf { it.isNotBlank() && it != "null" },
+                autoRenew = obj.optBoolean("autoRenew", false),
+            )
+        }
+    }
+
+    suspend fun listTracers(client: JmapClient): List<TracerRecord> {
+        val res = client.callOne("x:Tracer/get", JSONObject().apply { put("ids", JSONObject.NULL) }, USING)
+        val arr = res.optJSONArray("list") ?: return emptyList()
+        return List(arr.length()) { i ->
+            val obj = arr.getJSONObject(i)
+            TracerRecord(
+                id = obj.optString("id"),
+                name = obj.optString("name").takeIf { it.isNotBlank() && it != "null" },
+                type = obj.optString("@type").takeIf { it.isNotBlank() && it != "null" },
+                level = obj.optString("level", "info").ifBlank { "info" },
+                enable = obj.optBoolean("enable", true),
+            )
+        }
+    }
+
+    suspend fun updateTracerLevel(client: JmapClient, id: String, level: String) {
+        client.callOne(
+            "x:Tracer/set",
+            JSONObject().apply {
+                put("update", JSONObject().apply {
+                    put(id, JSONObject().apply { put("level", level) })
+                })
+            },
+            USING,
+        )
+    }
+
+    suspend fun getSystemSettings(client: JmapClient): SystemSettingsRecord? {
+        val res = client.callOne("x:SystemSettings/get", JSONObject().apply { put("ids", JSONObject.NULL) }, USING)
+        val obj = res.optJSONArray("list")?.optJSONObject(0) ?: return null
+        return SystemSettingsRecord(
+            hostname = obj.optString("hostname").takeIf { it.isNotBlank() && it != "null" },
+            version = obj.optString("version").takeIf { it.isNotBlank() && it != "null" },
+            maxMessageSize = obj.optLong("maxMessageSize", 0),
+            smtpEnabled = obj.optBoolean("smtpEnabled", true),
+        )
+    }
+
     private fun assertAccountUpdated(res: JSONObject, id: String, fallback: String) {
         val failure = res.optJSONObject("notUpdated")?.optJSONObject(id) ?: return
         val type = failure.optString("type", "unknown")
@@ -249,6 +365,19 @@ object AdminApi {
                 }
             }
         }
+        val credentials = mutableMapOf<String, PasswordCredential>()
+        obj.optJSONObject("credentials")?.let { cObj ->
+            cObj.keys().forEach { k ->
+                val item = cObj.optJSONObject(k)
+                if (item != null) {
+                    credentials[k] = PasswordCredential(
+                        type = item.optString("@type", "Password"),
+                        secret = item.optString("secret").takeIf { it.isNotBlank() && it != "null" },
+                        description = item.optString("description").takeIf { it.isNotBlank() && it != "null" },
+                    )
+                }
+            }
+        }
         return AccountRecord(
             id = obj.optString("id"),
             type = obj.optString("@type", "User"),
@@ -258,6 +387,7 @@ object AdminApi {
             roleType = obj.optJSONObject("roles")?.optString("@type", "User") ?: "User",
             quotas = quotas,
             aliases = aliases,
+            credentials = credentials,
             description = obj.optString("description").takeIf { it.isNotBlank() && it != "null" },
             locale = obj.optString("locale").takeIf { it.isNotBlank() && it != "null" },
             timeZone = obj.optString("timeZone").takeIf { it.isNotBlank() && it != "null" },

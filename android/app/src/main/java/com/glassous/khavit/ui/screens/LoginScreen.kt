@@ -24,17 +24,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,7 +51,9 @@ import androidx.compose.ui.unit.dp
 import com.glassous.khavit.data.DEFAULT_SERVER_URL
 import com.glassous.khavit.ui.AuthState
 import com.glassous.khavit.ui.components.KhavitBrandMark
+import com.glassous.khavit.ui.components.KhavitIcons
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LoginScreen(
     auth: AuthState,
@@ -85,7 +82,7 @@ fun LoginScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                KhavitBrandMark(modifier = Modifier.size(28.dp))
+                KhavitBrandMark(modifier = Modifier.size(30.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "Khavit邮局",
@@ -114,13 +111,13 @@ fun LoginScreen(
                 onValueChange = { email = it },
                 label = { Text("邮箱地址") },
                 placeholder = { Text("you@example.com") },
-                leadingIcon = { Icon(Icons.Rounded.MailOutline, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Email,
                     imeAction = ImeAction.Next,
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -129,11 +126,11 @@ fun LoginScreen(
                 onValueChange = { password = it },
                 label = { Text("密码") },
                 placeholder = { Text("输入密码") },
-                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                leadingIcon = { Icon(KhavitIcons.Key, contentDescription = null) },
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
-                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            imageVector = if (showPassword) KhavitIcons.VisibilityOff else KhavitIcons.Visibility,
                             contentDescription = if (showPassword) "隐藏密码" else "显示密码",
                         )
                     }
@@ -147,7 +144,7 @@ fun LoginScreen(
                 keyboardActions = KeyboardActions(
                     onDone = { if (!auth.loading) onLogin(serverUrl, email, password) },
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -159,7 +156,7 @@ fun LoginScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = if (showServerField) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = if (showServerField) KhavitIcons.ExpandLess else KhavitIcons.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -178,13 +175,13 @@ fun LoginScreen(
                     onValueChange = { serverUrl = it },
                     label = { Text("JMAP 服务器") },
                     placeholder = { Text(DEFAULT_SERVER_URL) },
-                    leadingIcon = { Icon(Icons.Rounded.Dns, contentDescription = null) },
+                    leadingIcon = { Icon(KhavitIcons.Server, contentDescription = null) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -192,7 +189,7 @@ fun LoginScreen(
             if (auth.error.isNotBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -209,16 +206,15 @@ fun LoginScreen(
             Button(
                 onClick = { onLogin(serverUrl, email, password) },
                 enabled = !auth.loading,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
             ) {
                 if (auth.loading) {
-                    CircularProgressIndicator(
+                    LoadingIndicator(
                         color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 } else {
                     Text("登录", fontWeight = FontWeight.SemiBold)

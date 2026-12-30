@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,33 +17,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,14 +52,30 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.glassous.glescompose.dialog.LiquidGlassAlertDialog
+import com.glassous.glescompose.topbar.FixedPageTopBar
+import com.glassous.glescompose.topbar.GlassTopBarIconButton
+import com.glassous.glescompose.topbar.PageBackdropBox
+import com.glassous.glescompose.topbar.pageTopBarTopPadding
 import com.glassous.khavit.data.EmailAddress
+import com.glassous.khavit.data.FileNodeRecord
+import com.glassous.khavit.data.Identity
 import com.glassous.khavit.ui.ComposeState
+import com.glassous.khavit.ui.components.KhavitIcons
 import com.glassous.khavit.util.Format
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ComposeScreen(
     compose: ComposeState,
+    identities: List<Identity>,
+    driveFiles: List<FileNodeRecord>,
+    onLoadDriveFiles: () -> Unit,
+    onSelectIdentity: (Identity) -> Unit,
+    onAddDriveAttachment: (FileNodeRecord) -> Unit,
+    onSetSendAt: (String?) -> Unit,
     onUpdate: ((ComposeState) -> ComposeState) -> Unit,
     onPickAttachments: (List<Uri>) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -77,6 +90,10 @@ fun ComposeScreen(
         if (uris.isNotEmpty()) onPickAttachments(uris)
     }
 
+    var showDrivePicker by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var showIdentityDialog by remember { mutableStateOf(false) }
+
     val statusText = when (compose.autoSaveState) {
         "saving" -> "保存草稿中…"
         "saved" -> "草稿已保存"
@@ -84,77 +101,96 @@ fun ComposeScreen(
         else -> ""
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+    PageBackdropBox(
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
-                    }
-                },
-                title = {
-                    Column {
-                        Text(
-                            text = compose.mode.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (statusText.isNotBlank()) {
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
+            FixedPageTopBar(
+                title = compose.mode.title,
+                onBack = onClose,
+                backIcon = Icons.Rounded.Close,
                 actions = {
-                    IconButton(
-                        onClick = { filePicker.launch(arrayOf("*/*")) },
-                        enabled = !compose.uploading && !compose.sending,
+                    GlassTopBarIconButton(
+                        onClick = {
+                            if (!compose.uploading && !compose.sending) {
+                                onLoadDriveFiles()
+                                showDrivePicker = true
+                            }
+                        },
+                    ) {
+                        Icon(KhavitIcons.Drive, contentDescription = "从网盘添加", modifier = Modifier.size(20.dp))
+                    }
+                    GlassTopBarIconButton(
+                        onClick = { if (!compose.sending) showScheduleDialog = true },
+                    ) {
+                        Icon(
+                            KhavitIcons.Schedule,
+                            contentDescription = "定时发送",
+                            tint = if (!compose.sendAt.isNullOrBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    GlassTopBarIconButton(
+                        onClick = { if (!compose.uploading && !compose.sending) filePicker.launch(arrayOf("*/*")) },
                     ) {
                         if (compose.uploading) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            LoadingIndicator(modifier = Modifier.size(20.dp))
                         } else {
-                            Icon(Icons.Rounded.AttachFile, contentDescription = "添加附件")
+                            Icon(KhavitIcons.AttachFile, contentDescription = "添加附件", modifier = Modifier.size(20.dp))
                         }
                     }
-                    IconButton(
-                        onClick = onSend,
-                        enabled = compose.canSend && !compose.sending && !compose.uploading,
+                    GlassTopBarIconButton(
+                        onClick = { if (compose.canSend && !compose.sending && !compose.uploading) onSend() },
                     ) {
                         if (compose.sending) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            LoadingIndicator(modifier = Modifier.size(20.dp))
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "发送",
                                 tint = if (compose.canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 },
             )
         },
-    ) { padding ->
+    ) {
+        val topPad = pageTopBarTopPadding()
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .imePadding()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = 16.dp, top = topPad, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            compose.from?.let { from ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val fromText = compose.from?.let { "发件人：${Format.formatAddress(it)}" } ?: "未选择发信身份"
                 Text(
-                    text = "发件人：${Format.formatAddress(from)}",
+                    text = fromText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = if (identities.size > 1) Modifier.clickable { showIdentityDialog = true } else Modifier,
+                )
+                if (statusText.isNotBlank()) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            if (!compose.sendAt.isNullOrBlank()) {
+                AssistChip(
+                    onClick = { onSetSendAt(null) },
+                    leadingIcon = { Icon(KhavitIcons.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("定时发送：${compose.sendAt}（点击取消）") },
                 )
             }
 
@@ -169,7 +205,7 @@ fun ComposeScreen(
                         modifier = Modifier.size(32.dp),
                     ) {
                         Icon(
-                            imageVector = if (compose.showCc) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (compose.showCc) KhavitIcons.ExpandLess else KhavitIcons.ExpandMore,
                             contentDescription = "抄送/密送",
                         )
                     }
@@ -198,14 +234,14 @@ fun ComposeScreen(
                 onValueChange = { v -> onUpdate { it.copy(subject = v) } },
                 label = { Text("主题") },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
             if (compose.attachments.isNotEmpty()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -218,7 +254,7 @@ fun ComposeScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AttachFile,
+                                    imageVector = KhavitIcons.AttachFile,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
@@ -249,7 +285,7 @@ fun ComposeScreen(
                 value = compose.text,
                 onValueChange = { v -> onUpdate { it.copy(text = v) } },
                 placeholder = { Text("写点什么…") },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 260.dp),
@@ -257,6 +293,111 @@ fun ComposeScreen(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showDrivePicker) {
+        LiquidGlassAlertDialog(
+            onDismissRequest = { showDrivePicker = false },
+            title = { Text("从网盘选择附件", fontWeight = FontWeight.SemiBold) },
+            text = {
+                if (driveFiles.isEmpty()) {
+                    Text("网盘中暂无可选文件。")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        driveFiles.take(12).forEach { file ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onAddDriveAttachment(file)
+                                        showDrivePicker = false
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(KhavitIcons.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(file.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(Format.formatBytes(file.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDrivePicker = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showScheduleDialog) {
+        val now = remember { Instant.now() }
+        val presets = listOf(
+            "1 小时后" to now.plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString(),
+            "3 小时后" to now.plus(3, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString(),
+            "明天此时" to now.plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString(),
+            "下周此时" to now.plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString(),
+        )
+        LiquidGlassAlertDialog(
+            onDismissRequest = { showScheduleDialog = false },
+            title = { Text("定时发送", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { (label, iso) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSetSendAt(iso)
+                                    showScheduleDialog = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(KhavitIcons.Schedule, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetSendAt(null)
+                    showScheduleDialog = false
+                }) { Text("立即发送") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScheduleDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showIdentityDialog) {
+        LiquidGlassAlertDialog(
+            onDismissRequest = { showIdentityDialog = false },
+            title = { Text("选择发信身份", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    identities.forEach { id ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectIdentity(id)
+                                    showIdentityDialog = false
+                                }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text("${id.name} <${id.email}>", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIdentityDialog = false }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -322,7 +463,7 @@ private fun RecipientField(
             ),
             keyboardActions = KeyboardActions(onDone = { commit() }),
             trailingIcon = trailingAction,
-            shape = RoundedCornerShape(12.dp),
+            shape = MaterialTheme.shapes.small,
             modifier = Modifier.fillMaxWidth(),
         )
     }

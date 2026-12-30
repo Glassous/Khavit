@@ -26,6 +26,79 @@ object SubmitApi {
         }
     }
 
+    suspend fun saveIdentity(
+        client: JmapClient,
+        accountId: String,
+        id: String? = null,
+        name: String,
+        email: String,
+        textSignature: String = "",
+        htmlSignature: String = "",
+    ): String {
+        val using = listOf(JMAP_CORE, JMAP_MAIL, JMAP_SUBMISSION)
+        if (!id.isNullOrBlank()) {
+            val res = client.callOne(
+                "Identity/set",
+                JSONObject().apply {
+                    put("accountId", accountId)
+                    put("update", JSONObject().apply {
+                        put(id, JSONObject().apply {
+                            put("name", name)
+                            put("textSignature", textSignature)
+                            put("htmlSignature", htmlSignature)
+                        })
+                    })
+                },
+                using,
+            )
+            val err = res.optJSONObject("notUpdated")?.optJSONObject(id)
+            if (err != null) {
+                val type = err.optString("type", "unknown")
+                val desc = err.optString("description").takeIf { it.isNotBlank() && it != "null" }
+                throw JmapException(type, I18n.translateFailure(type, desc), detail = desc)
+            }
+            return id
+        }
+        val res = client.callOne(
+            "Identity/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("create", JSONObject().apply {
+                    put("id1", JSONObject().apply {
+                        put("name", name)
+                        put("email", email)
+                        put("textSignature", textSignature)
+                        put("htmlSignature", htmlSignature)
+                    })
+                })
+            },
+            using,
+        )
+        val created = res.optJSONObject("created")?.optJSONObject("id1")
+        if (created != null) return created.optString("id")
+        val err = res.optJSONObject("notCreated")?.optJSONObject("id1")
+        val type = err?.optString("type", "unknown") ?: "unknown"
+        val desc = err?.optString("description")?.takeIf { it.isNotBlank() && it != "null" }
+        throw JmapException(type, I18n.translateFailure(type, desc), detail = desc)
+    }
+
+    suspend fun deleteIdentity(client: JmapClient, accountId: String, identityId: String) {
+        val res = client.callOne(
+            "Identity/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("destroy", JSONArray().put(identityId))
+            },
+            listOf(JMAP_CORE, JMAP_MAIL, JMAP_SUBMISSION),
+        )
+        val err = res.optJSONObject("notDestroyed")?.optJSONObject(identityId)
+        if (err != null) {
+            val type = err.optString("type", "unknown")
+            val desc = err.optString("description").takeIf { it.isNotBlank() && it != "null" }
+            throw JmapException(type, I18n.translateFailure(type, desc), detail = desc)
+        }
+    }
+
     private suspend fun createDraft(
         client: JmapClient,
         accountId: String,
@@ -156,7 +229,14 @@ object SubmitApi {
         sentMailboxId: String,
         envelopeFrom: String,
         envelopeTo: List<String>,
+        sendAt: String? = null,
+        holdForSeconds: Int = 0,
     ): String {
+        val mailFromParams: Any = when {
+            !sendAt.isNullOrBlank() -> JSONObject().apply { put("HOLDUNTIL", sendAt) }
+            holdForSeconds > 0 -> JSONObject().apply { put("HOLDFOR", holdForSeconds.toString()) }
+            else -> JSONObject.NULL
+        }
         val rcptArr = JSONArray().apply {
             envelopeTo.forEach { email ->
                 put(JSONObject().apply {
@@ -176,7 +256,7 @@ object SubmitApi {
                         put("envelope", JSONObject().apply {
                             put("mailFrom", JSONObject().apply {
                                 put("email", envelopeFrom)
-                                put("parameters", JSONObject.NULL)
+                                put("parameters", mailFromParams)
                             })
                             put("rcptTo", rcptArr)
                         })
@@ -202,6 +282,19 @@ object SubmitApi {
         throw JmapException(type ?: "unknown", I18n.translateFailure(type, desc), detail = desc)
     }
 
+    suspend fun cancelSubmission(client: JmapClient, accountId: String, submissionId: String) {
+        client.callOne(
+            "EmailSubmission/set",
+            JSONObject().apply {
+                put("accountId", accountId)
+                put("update", JSONObject().apply {
+                    put(submissionId, JSONObject().apply { put("undoStatus", "canceled") })
+                })
+            },
+            listOf(JMAP_CORE, JMAP_MAIL, JMAP_SUBMISSION),
+        )
+    }
+
     suspend fun sendEmail(
         client: JmapClient,
         accountId: String,
@@ -210,6 +303,8 @@ object SubmitApi {
         sentMailboxId: String,
         input: OutgoingEmail,
         existingDraftId: String? = null,
+        sendAt: String? = null,
+        holdForSeconds: Int = 0,
     ): Pair<String, String> {
         val draftId = saveDraft(client, accountId, draftsMailboxId, input, existingDraftId)
         val recipients = (input.to + input.cc + input.bcc).map { it.email }.filter { it.isNotBlank() }
@@ -222,6 +317,8 @@ object SubmitApi {
             sentMailboxId = sentMailboxId,
             envelopeFrom = identity.email,
             envelopeTo = recipients,
+            sendAt = sendAt,
+            holdForSeconds = holdForSeconds,
         )
         return draftId to submissionId
     }

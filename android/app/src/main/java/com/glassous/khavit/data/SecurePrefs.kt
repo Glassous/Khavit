@@ -134,6 +134,18 @@ class SecurePrefs(context: Context) {
         prefs.edit().remove(KEY_ALLOWED_IMAGES).apply()
     }
 
+    fun isNotifyEnabled(): Boolean = prefs.getBoolean(KEY_NOTIFY_ENABLED, false)
+
+    fun saveNotifyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFY_ENABLED, enabled).apply()
+    }
+
+    fun getUndoSendSeconds(): Int = prefs.getInt(KEY_UNDO_SEND_SECONDS, 10).coerceIn(0, 60)
+
+    fun saveUndoSendSeconds(seconds: Int) {
+        prefs.edit().putInt(KEY_UNDO_SEND_SECONDS, seconds.coerceIn(0, 60)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "khavit_prefs"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -145,5 +157,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_COMPACT = "compact_density"
         private const val KEY_ALLOWED_IMAGES = "allowed_image_senders"
+        private const val KEY_NOTIFY_ENABLED = "notify_enabled"
+        private const val KEY_UNDO_SEND_SECONDS = "undo_send_seconds"
     }
 }

@@ -102,7 +102,10 @@ private val KhavitShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
     large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp),
+    largeIncreased = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(26.dp),
+    extraLargeIncreased = RoundedCornerShape(30.dp),
+    extraExtraLarge = RoundedCornerShape(36.dp),
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

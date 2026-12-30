@@ -20,6 +20,7 @@ data class JmapSession(
     val primaryAccounts: Map<String, String>,
     val capabilities: Set<String>,
     val state: String? = null,
+    val eventSourceUrl: String? = null,
 )
 
 data class UploadResult(
@@ -39,7 +40,10 @@ data class Mailbox(
     val unreadEmails: Int = 0,
     val totalThreads: Int = 0,
     val unreadThreads: Int = 0,
-)
+    val isSubscribed: Boolean = true,
+) {
+    val isSystem: Boolean get() = !role.isNullOrBlank()
+}
 
 data class EmailAddress(
     val name: String? = null,
@@ -63,6 +67,25 @@ data class EmailAddress(
         }
     }
 }
+
+data class EmailHeader(
+    val name: String,
+    val value: String,
+)
+
+enum class AuthVerdict {
+    PASS,
+    SOFTFAIL,
+    FAIL,
+    NONE,
+}
+
+data class EmailAuthResults(
+    val spf: AuthVerdict,
+    val dkim: AuthVerdict,
+    val dmarc: AuthVerdict,
+    val raw: String,
+)
 
 data class BodyPart(
     val partId: String?,
@@ -90,10 +113,15 @@ data class Attachment(
     val type: String,
     val disposition: String?,
     val cid: String?,
-)
+) {
+    val isCalendarInvite: Boolean
+        get() = type.contains("text/calendar", ignoreCase = true) ||
+            name?.endsWith(".ics", ignoreCase = true) == true
+}
 
 data class Email(
     val id: String,
+    val blobId: String? = null,
     val threadId: String,
     val mailboxIds: Map<String, Boolean>,
     val keywords: Map<String, Boolean>,
@@ -111,6 +139,9 @@ data class Email(
     val messageId: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList(),
+    val headers: List<EmailHeader> = emptyList(),
+    val headerAuthResults: String? = null,
+    val headerReceivedSpf: String? = null,
     val bodyValues: Map<String, BodyValue> = emptyMap(),
     val attachments: List<Attachment> = emptyList(),
     val htmlBody: List<BodyPart> = emptyList(),
@@ -185,6 +216,15 @@ enum class ComposeMode(val title: String) {
 enum class AdminSection(val label: String) {
     DOMAINS("域名"),
     ACCOUNTS("邮箱账号"),
+    SYSTEM("系统与证书"),
+}
+
+enum class MainTab(val label: String) {
+    MAIL("邮件"),
+    CONTACTS("通讯录"),
+    CALENDAR("日历"),
+    DRIVE("网盘"),
+    RULES("规则"),
 }
 
 /* ---------------- 管理 API 对象（urn:stalwart:jmap） ---------------- */
@@ -193,6 +233,12 @@ data class EmailAlias(
     val enable: Boolean = true,
     val name: String,
     val domainId: String,
+    val description: String? = null,
+)
+
+data class PasswordCredential(
+    val type: String = "Password",
+    val secret: String? = null,
     val description: String? = null,
 )
 
@@ -210,6 +256,7 @@ data class AccountRecord(
     val roleType: String = "User",
     val quotas: AccountQuotas = AccountQuotas(),
     val aliases: Map<String, EmailAlias> = emptyMap(),
+    val credentials: Map<String, PasswordCredential> = emptyMap(),
     val description: String? = null,
     val locale: String? = null,
     val timeZone: String? = null,
@@ -234,6 +281,116 @@ data class CreateAccountInput(
     val description: String? = null,
     val aliases: List<String> = emptyList(),
 )
+
+data class CertificateRecord(
+    val id: String,
+    val subject: String? = null,
+    val issuer: String? = null,
+    val notAfter: String? = null,
+    val autoRenew: Boolean = false,
+)
+
+data class TracerRecord(
+    val id: String,
+    val name: String? = null,
+    val type: String? = null,
+    val level: String = "info",
+    val enable: Boolean = true,
+)
+
+data class SystemSettingsRecord(
+    val hostname: String? = null,
+    val version: String? = null,
+    val maxMessageSize: Long = 0,
+    val smtpEnabled: Boolean = true,
+)
+
+/* ---------------- Sieve 规则 & 假期回复 ---------------- */
+
+data class SieveRule(
+    val id: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val field: String = "from", // from, to, subject, body, header
+    val op: String = "contains", // contains, is, matches
+    val value: String = "",
+    val action: String = "fileinto", // fileinto, markRead, flag, junk, discard, redirect
+    val target: String? = null,
+)
+
+data class SieveScriptRecord(
+    val id: String,
+    val name: String,
+    val blobId: String? = null,
+    val isActive: Boolean = false,
+)
+
+data class VacationResponseRecord(
+    val id: String = "singleton",
+    val isEnabled: Boolean = false,
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val subject: String? = null,
+    val textBody: String? = null,
+)
+
+/* ---------------- 通讯录 ---------------- */
+
+data class AddressBookRecord(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    val isDefault: Boolean = false,
+)
+
+data class ContactCardRecord(
+    val id: String,
+    val addressBookIds: Map<String, Boolean> = emptyMap(),
+    val fullName: String,
+    val emails: List<String> = emptyList(),
+    val phones: List<String> = emptyList(),
+    val organization: String? = null,
+    val title: String? = null,
+    val note: String? = null,
+)
+
+/* ---------------- 日历 ---------------- */
+
+data class CalendarRecord(
+    val id: String,
+    val name: String,
+    val color: String? = null,
+    val isDefault: Boolean = false,
+)
+
+data class CalendarEventRecord(
+    val id: String,
+    val calendarIds: Map<String, Boolean> = emptyMap(),
+    val title: String,
+    val location: String? = null,
+    val description: String? = null,
+    val organizer: String? = null,
+    val start: String,
+    val end: String? = null,
+    val myStatus: String = "needs-action", // accepted, tentative, declined, needs-action
+)
+
+/* ---------------- 网盘 FileNode ---------------- */
+
+data class FileNodeRecord(
+    val id: String,
+    val parentId: String? = null,
+    val name: String,
+    val nodeType: String = "File", // Directory, File
+    val blobId: String? = null,
+    val mediaType: String? = null,
+    val size: Long = 0,
+    val modifiedAt: String? = null,
+) {
+    val isDirectory: Boolean get() = nodeType.equals("Directory", ignoreCase = true)
+}
+
+/* ---------------- 底层 JMAP 消息 ---------------- */
 
 data class MethodCall(
     val name: String,

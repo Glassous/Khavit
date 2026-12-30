@@ -1,5 +1,33 @@
-# WebView 通过 JavaScript 接口回调原生，方法名不能被 R8 混淆
--keepattributes RuntimeVisibleAnnotations
--keepclassmembers class com.glassous.khavit.MainActivity$ShellBridge {
-    @android.webkit.JavascriptInterface <methods>;
+# Retain generic signatures, annotations, and enclosing method metadata for Compose / Coroutines / OkHttp
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+
+# OkHttp optional platform warnings (Android 13+ uses built-in Conscrypt/AndroidPlatform)
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# Keep Android org.json and FileProvider intact
+-keep class androidx.core.content.FileProvider { *; }
+-keep class org.json.** { *; }
+
+# Keep GlesCompose / Backdrop shader and rendering hooks safe under R8 optimization
+-keep class com.glassous.glescompose.** { *; }
+-keep class com.kyant.backdrop.** { *; }
+-dontwarn com.kyant.backdrop.**
+-dontwarn io.github.kyant0.**
+
+# Keep emoji2 reflective initializers quiet (transitive from GlesCompose)
+-dontwarn androidx.emoji2.**
+-dontwarn androidx.recyclerview.**
+
+# WebView mail body rendering callbacks
+-keepclassmembers class * extends android.webkit.WebViewClient {
+    public *;
+}
+
+# Remove debug logging in release builds if any
+-assumenosideeffects class android.util.Log {
+    public static int d(...);
+    public static int v(...);
 }

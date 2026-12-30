@@ -1,6 +1,5 @@
 package com.glassous.khavit.ui.screens
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,53 +23,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
-import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,28 +53,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.glassous.glescompose.dock.navigationDockInset
+import com.glassous.glescompose.glass.LiquidGlassSegmentedControl
+import com.glassous.glescompose.topbar.FixedPageTopBar
+import com.glassous.glescompose.topbar.GlassTopBarIconButton
+import com.glassous.glescompose.topbar.PageBackdropBox
+import com.glassous.glescompose.topbar.pageTopBarTopPadding
 import com.glassous.khavit.data.Email
 import com.glassous.khavit.data.MailFilter
-import com.glassous.khavit.ui.AppScreen
+import com.glassous.khavit.data.Mailbox
 import com.glassous.khavit.ui.AuthState
 import com.glassous.khavit.ui.MailState
 import com.glassous.khavit.ui.components.ConfirmDialog
-import com.glassous.khavit.ui.components.KhavitBrandMark
+import com.glassous.khavit.ui.components.KhavitIcons
 import com.glassous.khavit.ui.components.MoveFolderDialog
 import com.glassous.khavit.ui.components.SenderAvatar
 import com.glassous.khavit.ui.components.mailboxIcon
 import com.glassous.khavit.ui.theme.KhavitColors
 import com.glassous.khavit.util.Format
 import com.glassous.khavit.util.I18n
-import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MailListScreen(
     auth: AuthState,
     mail: MailState,
     compactDensity: Boolean,
-    onSelectMailbox: (String) -> Unit,
+    pushConnected: Boolean,
+    onOpenDrawer: () -> Unit,
     onSetFilter: (MailFilter) -> Unit,
     onSearchTextChange: (String) -> Unit,
     onRunSearch: () -> Unit,
@@ -115,345 +95,222 @@ fun MailListScreen(
     onBulkRead: (Boolean) -> Unit,
     onBulkArchive: () -> Unit,
     onBulkDelete: () -> Unit,
-    onBulkMove: (com.glassous.khavit.data.Mailbox) -> Unit,
-    onOpenCompose: () -> Unit,
-    onNavigate: (AppScreen) -> Unit,
+    onBulkMove: (Mailbox) -> Unit,
 ) {
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
     var searchExpanded by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val currentMailbox = auth.mailboxes.firstOrNull { it.id == mail.currentMailboxId }
     val isTrash = currentMailbox?.role?.equals("trash", ignoreCase = true) == true
-    val titleText = if (mail.activeSearch.isNotBlank()) {
-        "搜索：${mail.activeSearch}"
-    } else {
-        I18n.mailboxLabel(currentMailbox)
+    val titleText = when {
+        mail.isMultiSelect -> "已选 ${mail.multiSelectedIds.size} 封"
+        mail.activeSearch.isNotBlank() -> "搜索：${mail.activeSearch}"
+        else -> I18n.mailboxLabel(currentMailbox)
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.width(300.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        KhavitBrandMark(modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Khavit邮局",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = auth.user,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+    PageBackdropBox(
+        topBar = {
+            FixedPageTopBar(
+                title = titleText,
+                onBack = if (mail.isMultiSelect) onClearMultiSelect else null,
+                backIcon = Icons.Rounded.Close,
+                actions = {
+                    if (mail.isMultiSelect) {
+                        GlassTopBarIconButton(onClick = onSelectAll) {
+                            Icon(KhavitIcons.SelectAll, contentDescription = "全选", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = { onBulkRead(true) }) {
+                            Icon(KhavitIcons.MarkRead, contentDescription = "标记已读", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = { onBulkRead(false) }) {
+                            Icon(KhavitIcons.MarkUnread, contentDescription = "标记未读", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = { showMoveDialog = true }) {
+                            Icon(KhavitIcons.MoveToFolder, contentDescription = "移动", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = onBulkArchive) {
+                            Icon(KhavitIcons.Archive, contentDescription = "归档", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = { showDeleteConfirm = true }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(20.dp))
+                        }
+                    } else {
+                        GlassTopBarIconButton(onClick = onOpenDrawer) {
+                            Icon(Icons.Rounded.Menu, contentDescription = "打开菜单", modifier = Modifier.size(20.dp))
+                        }
+                        GlassTopBarIconButton(onClick = { searchExpanded = !searchExpanded }) {
+                            Icon(
+                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = if (searchExpanded) "收起搜索" else "搜索邮件",
+                                modifier = Modifier.size(20.dp),
                             )
                         }
+                        GlassTopBarIconButton(onClick = onRefresh) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新", modifier = Modifier.size(20.dp))
+                        }
                     }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    auth.sortedMailboxes.forEach { box ->
-                        val selected = box.id == mail.currentMailboxId
-                        NavigationDrawerItem(
-                            icon = { Icon(mailboxIcon(box.role), contentDescription = null) },
-                            label = {
-                                Text(
-                                    text = I18n.mailboxLabel(box),
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            badge = {
-                                if (box.unreadEmails > 0) {
-                                    Text(
-                                        text = box.unreadEmails.toString(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            },
-                            selected = selected,
-                            onClick = {
-                                onSelectMailbox(box.id)
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                        )
-                    }
-
-                    Spacer(Modifier.weight(1f))
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp))
-
-                    if (auth.isAdmin) {
-                        NavigationDrawerItem(
-                            icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
-                            label = { Text("管理后台") },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                onNavigate(AppScreen.ADMIN)
-                            },
-                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                        )
-                    }
-
-                    NavigationDrawerItem(
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        label = { Text("设置") },
-                        selected = false,
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onNavigate(AppScreen.SETTINGS)
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                    )
-                }
-            }
+                },
+            )
         },
     ) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                AnimatedContent(targetState = mail.isMultiSelect, label = "topbar") { multi ->
-                    if (multi) {
-                        TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        val topPad = pageTopBarTopPadding()
+        val bottomPad = navigationDockInset() + 20.dp
+
+        PullToRefreshBox(
+            isRefreshing = mail.loading,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = topPad,
+                    bottom = bottomPad,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (compactDensity) 6.dp else 8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (searchExpanded || mail.activeSearch.isNotBlank()) {
+                    item(key = "search_box") {
+                        OutlinedTextField(
+                            value = mail.searchText,
+                            onValueChange = onSearchTextChange,
+                            placeholder = { Text("搜索主题、发件人或正文") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             ),
-                            navigationIcon = {
-                                IconButton(onClick = onClearMultiSelect) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "取消多选")
-                                }
-                            },
-                            title = {
-                                Text(
-                                    text = "已选 ${mail.multiSelectedIds.size} 封",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            },
-                            actions = {
-                                IconButton(onClick = onSelectAll) {
-                                    Icon(Icons.Rounded.SelectAll, contentDescription = "全选")
-                                }
-                                IconButton(onClick = { onBulkRead(true) }) {
-                                    Icon(Icons.Rounded.MarkEmailRead, contentDescription = "标记已读")
-                                }
-                                IconButton(onClick = { onBulkRead(false) }) {
-                                    Icon(Icons.Rounded.MarkEmailUnread, contentDescription = "标记未读")
-                                }
-                                IconButton(onClick = { showMoveDialog = true }) {
-                                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "移动")
-                                }
-                                IconButton(onClick = onBulkArchive) {
-                                    Icon(Icons.Rounded.Archive, contentDescription = "归档")
-                                }
-                                IconButton(onClick = { showDeleteConfirm = true }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "删除")
-                                }
-                            },
-                        )
-                    } else {
-                        TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                            ),
-                            navigationIcon = {
-                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Rounded.Menu, contentDescription = "打开菜单")
-                                }
-                            },
-                            title = {
-                                if (searchExpanded) {
-                                    OutlinedTextField(
-                                        value = mail.searchText,
-                                        onValueChange = onSearchTextChange,
-                                        placeholder = { Text("搜索主题、发件人或正文") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
-                                        shape = RoundedCornerShape(24.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        ),
-                                        trailingIcon = {
-                                            if (mail.searchText.isNotBlank()) {
-                                                IconButton(onClick = {
-                                                    onClearSearch()
-                                                    searchExpanded = false
-                                                }) {
-                                                    Icon(Icons.Rounded.Close, contentDescription = "清除")
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    Column {
-                                        Text(
-                                            text = titleText,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (mail.total > 0) {
-                                            Text(
-                                                text = "共 ${mail.total} 封",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            actions = {
-                                if (searchExpanded) {
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (mail.searchText.isNotBlank() || mail.activeSearch.isNotBlank()) {
                                     IconButton(onClick = {
-                                        if (mail.searchText.isNotBlank()) onRunSearch()
-                                        else searchExpanded = false
+                                        onClearSearch()
+                                        searchExpanded = false
                                     }) {
-                                        Icon(Icons.Rounded.Search, contentDescription = "搜索")
-                                    }
-                                } else {
-                                    IconButton(onClick = { searchExpanded = true }) {
-                                        Icon(Icons.Rounded.Search, contentDescription = "搜索邮件")
-                                    }
-                                    IconButton(onClick = onRefresh) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(18.dp))
                                     }
                                 }
                             },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-            },
-            floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = onOpenCompose,
-                    icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    text = { Text("写信", fontWeight = FontWeight.SemiBold) },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(18.dp),
-                )
-            },
-        ) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
+
                 if (mail.activeSearch.isBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MailFilter.entries.forEach { f ->
-                            FilterChip(
-                                selected = mail.filter == f,
-                                onClick = { onSetFilter(f) },
-                                label = { Text(f.label) },
+                    item(key = "filter_segmented") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiquidGlassSegmentedControl(
+                                options = MailFilter.entries.map { it to it.label },
+                                selected = mail.filter,
+                                onSelect = onSetFilter,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (pushConnected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(KhavitColors.Teal),
+                                )
+                            }
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "搜索结果：${mail.total} 封",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "清除搜索",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    onClearSearch()
-                                    searchExpanded = false
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-
-                if (mail.error.isNotBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
+                    item(key = "search_summary") {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = mail.error,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                text = "搜索结果：${mail.total} 封",
                                 style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "重试",
-                                color = MaterialTheme.colorScheme.error,
+                                text = "清除搜索",
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
-                                    .clickable { onRefresh() }
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onClearSearch()
+                                        searchExpanded = false
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
                     }
                 }
 
-                PullToRefreshBox(
-                    isRefreshing = mail.loading,
-                    onRefresh = onRefresh,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    when {
-                        mail.loading && mail.emails.isEmpty() -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (mail.error.isNotBlank()) {
+                    item(key = "mail_error") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = mail.error,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "重试",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable { onRefresh() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    mail.loading && mail.emails.isEmpty() -> {
+                        item(key = "loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 LoadingIndicator()
                             }
                         }
-                        mail.emails.isEmpty() -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    }
+                    mail.emails.isEmpty() -> {
+                        item(key = "empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -472,52 +329,38 @@ fun MailListScreen(
                                 }
                             }
                         }
-                        else -> {
-                            LazyColumn(
-                                contentPadding = PaddingValues(
-                                    start = 10.dp,
-                                    end = 10.dp,
-                                    top = 4.dp,
-                                    bottom = 96.dp,
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(if (compactDensity) 4.dp else 8.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                items(mail.emails, key = { it.id }) { email ->
-                                    MailItemCard(
-                                        email = email,
-                                        compact = compactDensity,
-                                        selected = email.id in mail.multiSelectedIds,
-                                        onClick = {
-                                            if (mail.isMultiSelect) onToggleMultiSelect(email.id)
-                                            else onOpenEmail(email.id)
-                                        },
-                                        onLongClick = { onToggleMultiSelect(email.id) },
-                                        onToggleStar = { onToggleStar(email) },
-                                    )
-                                }
+                    }
+                    else -> {
+                        items(mail.emails, key = { it.id }) { email ->
+                            MailItemCard(
+                                email = email,
+                                compact = compactDensity,
+                                selected = email.id in mail.multiSelectedIds,
+                                onClick = {
+                                    if (mail.isMultiSelect) onToggleMultiSelect(email.id)
+                                    else onOpenEmail(email.id)
+                                },
+                                onLongClick = { onToggleMultiSelect(email.id) },
+                                onToggleStar = { onToggleStar(email) },
+                            )
+                        }
 
-                                if (mail.hasMore) {
-                                    item(key = "load_more") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 12.dp),
-                                            contentAlignment = Alignment.Center,
+                        if (mail.hasMore) {
+                            item(key = "load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (mail.loadingMore) {
+                                        LoadingIndicator(modifier = Modifier.size(32.dp))
+                                    } else {
+                                        Button(
+                                            onClick = onLoadMore,
+                                            shape = MaterialTheme.shapes.small,
                                         ) {
-                                            if (mail.loadingMore) {
-                                                CircularProgressIndicator(
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(22.dp),
-                                                )
-                                            } else {
-                                                Button(
-                                                    onClick = onLoadMore,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                ) {
-                                                    Text("加载更多")
-                                                }
-                                            }
+                                            Text("加载更多")
                                         }
                                     }
                                 }
@@ -577,12 +420,12 @@ private fun MailItemCard(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.medium,
         tonalElevation = if (selected) 2.dp else 0.dp,
         shadowElevation = if (selected) 0.dp else 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.medium)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         Row(
@@ -666,7 +509,7 @@ private fun MailItemCard(
                     if (email.hasAttachment) {
                         Spacer(Modifier.width(6.dp))
                         Icon(
-                            imageVector = Icons.Rounded.AttachFile,
+                            imageVector = KhavitIcons.AttachFile,
                             contentDescription = "有附件",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(15.dp),
@@ -687,7 +530,7 @@ private fun MailItemCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(
-                            imageVector = if (email.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                            imageVector = if (email.isStarred) Icons.Rounded.Star else KhavitIcons.StarOutline,
                             contentDescription = if (email.isStarred) "取消星标" else "加星标",
                             tint = if (email.isStarred) KhavitColors.Gold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier
