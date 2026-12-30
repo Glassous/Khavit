@@ -1,6 +1,6 @@
 # 运行数据（邮件、账号、证书）绝不入库
-data/
-data-local/
+/data/
+/data-local/
 
 # 环境变量与凭据
 .env
